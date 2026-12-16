@@ -68,8 +68,8 @@ export const env = {
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
-  aiApiKey: (process.env.GEMINI_API_KEY ?? process.env.AI_API_KEY ?? '').trim(),
-  geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-2.0-flash').trim() || 'gemini-2.0-flash',
+  aiApiKey: (process.env.GEMINI_API_KEY ?? '').trim() || (process.env.AI_API_KEY ?? '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-3-flash-preview').trim() || 'gemini-3-flash-preview',
   frontendUrl: (process.env.FRONTEND_URL ?? '').trim().replace(/\/+$/, ''),
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
 

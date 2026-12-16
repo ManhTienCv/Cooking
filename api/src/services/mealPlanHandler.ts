@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import * as healthRepo from '../repos/healthRepo.js';
 import type { PlanMealRecipeInput } from '../repos/healthRepo.js';
-import { generateContent } from './aiService.js';
+import { generateContent, generateContentWithMeta } from './aiService.js';
 
 export class MealPlanHandler {
   constructor(
@@ -108,7 +108,7 @@ export class MealPlanHandler {
   }
 
   /**
-   * Tự động sinh thực đơn 7 ngày bằng Gemini AI dựa trên mục tiêu calo và chế độ ăn.
+   * Tự động sinh thực đơn nhiều ngày bằng AI (ưu tiên Gemini 3 Flash) theo chuẩn dinh dưỡng lâm sàng.
    */
   async autoGenerateMeals(
     startDate: string,
@@ -116,58 +116,113 @@ export class MealPlanHandler {
     targetCalories: number,
     dietType: string
   ): Promise<{ success: boolean; message: string }> {
-    const dietInstructions = getDietInstructions(dietType);
-    const prompt = `You are a Vietnamese nutritionist. Create a ${days}-day meal plan.
+    const cleanDiet = (dietType ?? '').trim().slice(0, 50) || 'Cân bằng';
+    const dietProfile = getDietProfile(cleanDiet);
+    const breakfastKcal = Math.round(targetCalories * 0.27);
+    const lunchKcal = Math.round(targetCalories * 0.40);
+    const dinnerKcal = Math.max(200, targetCalories - breakfastKcal - lunchKcal);
 
-REQUIREMENTS:
-- Target: ~${targetCalories} kcal/day (distribute: breakfast ~25%, lunch ~40%, dinner ~35%)
-- Diet type: "${dietType}" — ${dietInstructions}
-- Each day has 3 meals: breakfast, lunch, dinner (1 main dish each)
-- Use REAL Vietnamese dish names (e.g. Phở bò, Bún chả, Cơm tấm, Gỏi cuốn...)
-- Each dish must have realistic calories, protein, carbs, fat values
-- Vary dishes across days — no repeating the same dish
-- Total daily calories should be close to ${targetCalories} (±10%)
-
-Return ONLY a JSON array, no markdown:
-[{"day":0,"meals":{"breakfast":[{"name":"Phở bò","calories":450,"protein":25,"carbs":50,"fat":12}],"lunch":[{"name":"Cơm tấm","calories":650,"protein":30,"carbs":70,"fat":20}],"dinner":[{"name":"Canh chua","calories":350,"protein":28,"carbs":15,"fat":8}]}}]
-"day" is 0-indexed. No explanations, no markdown.`;
+    const prompt = [
+      'Bạn là Chuyên gia Dinh dưỡng Lâm sàng và Đầu bếp gia đình Việt Nam với 15 năm kinh nghiệm thiết kế thực đơn cá nhân hóa.',
+      `Nhiệm vụ: Thiết kế thực đơn chi tiết, khoa học, ngon miệng và dễ nấu cho đúng ${days} ngày liên tiếp.`,
+      '',
+      'THÔNG SỐ MỤC TIÊU BẮT BUỘC:',
+      `- Tổng năng lượng mỗi ngày: ${targetCalories} kcal (sai số chặt trong khoảng ±6%).`,
+      `- Phân bổ năng lượng theo nhịp sinh học: Sáng (breakfast) ~${breakfastKcal} kcal (25–30%), Trưa (lunch) ~${lunchKcal} kcal (38–42%), Tối (dinner) ~${dinnerKcal} kcal (30–35%).`,
+      `- Chế độ ăn: "${cleanDiet}" — ${dietProfile.instructions}`,
+      `- Tỷ lệ Macro mục tiêu theo chế độ ăn: ${dietProfile.macroRatio}`,
+      `- Thực phẩm ưu tiên: ${dietProfile.preferred}`,
+      `- Thực phẩm TUYỆT ĐỐI TRÁNH: ${dietProfile.avoid}`,
+      '',
+      'TIÊU CHUẨN CHẤT LƯỢNG THỰC ĐƠN:',
+      '1. Dùng tên món ăn Việt Nam thực tế, gần gũi, dễ mua nguyên liệu ở chợ/siêu thị Việt Nam và ghi rõ định lượng khẩu phần thực tế ngay trong tên món (VD: "Phở gà ta ít bánh phở + rau thơm (1 tô vừa)", "Cơm gạo lứt 1 chén + Cá thu sốt cà chua 140g + Bông cải xanh luộc").',
+      '2. Đa dạng tuyệt đối: KHÔNG lặp lại tên món trong suốt toàn bộ các ngày; luân phiên hài hòa các nguồn đạm phù hợp chế độ ăn và kỹ thuật chế biến (hấp, luộc, áp chảo ít dầu, nướng nồi chiên không dầu, kho nhạt, canh/súp).',
+      '3. Chính xác sinh hóa dinh dưỡng: Mọi món phải thỏa mãn công thức (protein * 4 + carbs * 4 + fat * 9) xấp xỉ calories (lệch tối đa 10%); tất cả giá trị là số nguyên không âm.',
+      '4. Mỗi bữa gồm 1 món/combo hoàn chỉnh kèm ghi chú "note" ngắn gọn (<= 90 ký tự) gợi ý mẹo nấu nhanh, cách giảm dầu/muối hoặc lưu ý dinh dưỡng.',
+      `5. Trả về đúng ${days} phần tử với "day" đánh số liên tiếp từ 0 đến ${days - 1}.`,
+      '',
+      'ĐỊNH DẠNG ĐẦU RA (CHỈ trả về JSON Array hợp lệ, KHÔNG markdown, KHÔNG giải thích ngoài JSON):',
+      '[{"day":0,"meals":{"breakfast":[{"name":"Yến mạch nấu sữa hạt + 1 quả trứng luộc + chuối (1 tô)","calories":430,"protein":22,"carbs":52,"fat":14,"note":"Nấu yến mạch 5 phút, không thêm đường tinh luyện"}],"lunch":[{"name":"Cơm gạo lứt 1 chén + Ức gà áp chảo 150g + Canh bí đao","calories":640,"protein":48,"carbs":68,"fat":18,"note":"Áp chảo lửa vừa 6 phút để thịt mềm ẩm"}],"dinner":[{"name":"Cá lóc hấp bầu 150g + Rau muống luộc chấm nước tương gừng","calories":480,"protein":38,"carbs":38,"fat":18,"note":"Hấp cách thủy giữ trọn vị ngọt, ăn trước 19h30"}]}}]',
+    ].join('\n');
 
     try {
-      const result = await generateContent(prompt, true, 30_000);
-      if (Array.isArray(result) && result.length > 0) {
-        const saved = await this.saveMealsFromAiResult(result, startDate, days);
-        if (saved > 0) return { success: true, message: `AI đã tạo ${saved} món ăn cho ${days} ngày.` };
+      const generated = await generateContentWithMeta(prompt, true, 42_000);
+      const rawData = generated?.data;
+      const dayItems = Array.isArray(rawData)
+        ? rawData
+        : rawData && typeof rawData === 'object'
+          ? (['days', 'plan', 'mealPlan', 'meals']
+              .map((k) => (rawData as Record<string, unknown>)[k])
+              .find((v) => Array.isArray(v)) as unknown[] | undefined) ?? []
+          : [];
+      if (generated && dayItems.length > 0) {
+        const saved = await this.saveMealsFromAiResult(dayItems, startDate, days);
+        if (saved > 0) {
+          const providerLabel =
+            generated.provider === 'gemini'
+              ? 'Gemini AI'
+              : generated.provider === 'groq'
+                ? 'Groq AI'
+                : 'AI';
+          return {
+            success: true,
+            message: `${providerLabel} đã thiết kế ${saved} bữa ăn chuẩn dinh dưỡng cho ${days} ngày.`,
+          };
+        }
       }
     } catch (err) {
       console.error('[AutoGenerate] AI failed, using fallback:', err instanceof Error ? err.message : err);
     }
 
-    // Fallback: dùng thực đơn mẫu khi AI không khả dụng
-    console.log('[AutoGenerate] Using fallback meal templates');
-    const saved = await this.saveFallbackMeals(startDate, days, targetCalories, dietType);
-    return { success: true, message: `Đã tạo ${saved} món ăn mẫu cho ${days} ngày (AI tạm thời không khả dụng).` };
+    // Fallback: dùng thực đơn mẫu phù hợp chế độ ăn khi AI không khả dụng
+    console.log('[AutoGenerate] Using diet-aware fallback meal templates');
+    const saved = await this.saveFallbackMeals(startDate, days, targetCalories, cleanDiet);
+    return {
+      success: true,
+      message: `Đã tạo ${saved} bữa ăn mẫu phù hợp chế độ "${cleanDiet}" cho ${days} ngày (AI tạm thời không khả dụng).`,
+    };
   }
 
   // Lưu danh sách món ăn được trả về từ kết quả AI vào cơ sở dữ liệu tương ứng với từng ngày
   private async saveMealsFromAiResult(result: unknown[], startDate: string, days: number): Promise<number> {
     const parts = startDate.split('-');
     const baseDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    const allowedMealTypes = new Set(['breakfast', 'lunch', 'dinner']);
     let addedCount = 0;
 
     let idx = 0;
-    for (const dayData of result as { meals: Record<string, { name: string; calories?: number; protein?: number; carbs?: number; fat?: number }[]> }[]) {
+    for (const dayData of result as {
+      meals?: Record<
+        string,
+        { name?: string; note?: string; calories?: number; protein?: number; carbs?: number; fat?: number }[]
+      >;
+    }[]) {
       const offset = idx++;
       if (offset >= days) break;
       const current = new Date(baseDate);
       current.setDate(current.getDate() + offset);
       const dateStr = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
 
-      for (const [mealType, dishes] of Object.entries(dayData.meals ?? {})) {
+      for (const [rawMealType, dishes] of Object.entries(dayData?.meals ?? {})) {
+        const mealType = rawMealType.toLowerCase().trim();
+        if (!allowedMealTypes.has(mealType) || !Array.isArray(dishes)) continue;
         for (const dish of dishes) {
-          if (!dish.name) continue;
+          const name = String(dish?.name ?? '').trim();
+          if (!name) continue;
+
+          const protein = Math.max(0, Math.round(Number(dish?.protein ?? 15) || 0));
+          const carbs = Math.max(0, Math.round(Number(dish?.carbs ?? 40) || 0));
+          const fat = Math.max(0, Math.round(Number(dish?.fat ?? 10) || 0));
+          const rawCal = Math.round(Number(dish?.calories ?? 0) || 0);
+          const macroCal = protein * 4 + carbs * 4 + fat * 9;
+          const calories = rawCal >= 50 ? rawCal : Math.max(100, macroCal || 400);
+
           const recipe: PlanMealRecipeInput = {
-            id: '', name: dish.name, note: '', isCustom: false,
-            nutrition: { calories: Number(dish.calories ?? 400), protein: Number(dish.protein ?? 15), carbs: Number(dish.carbs ?? 40), fat: Number(dish.fat ?? 10) },
+            id: '',
+            name: name.slice(0, 200),
+            note: String(dish?.note ?? '').trim().slice(0, 240),
+            isCustom: false,
+            nutrition: { calories, protein, carbs, fat },
           };
           await healthRepo.addMeal(this.pool, this.planId, dateStr, mealType, recipe);
           addedCount++;
@@ -177,42 +232,11 @@ Return ONLY a JSON array, no markdown:
     return addedCount;
   }
 
-  // Lưu thực đơn mẫu (dự phòng khi AI không khả dụng) vào cơ sở dữ liệu, tự động căn chỉnh calo theo tỷ lệ mục tiêu
+  // Lưu thực đơn mẫu (dự phòng khi AI không khả dụng) phù hợp chế độ ăn, tự căn chỉnh calo theo mục tiêu
   private async saveFallbackMeals(startDate: string, days: number, targetCalories: number, dietType: string): Promise<number> {
-    const breakfastPool = [
-      { name: 'Phở bò', cal: 450, p: 25, c: 55, f: 12 },
-      { name: 'Bún bò Huế', cal: 480, p: 28, c: 50, f: 14 },
-      { name: 'Bánh mì trứng ốp la', cal: 380, p: 18, c: 45, f: 15 },
-      { name: 'Cháo gà', cal: 320, p: 20, c: 40, f: 8 },
-      { name: 'Xôi gà', cal: 420, p: 22, c: 55, f: 10 },
-      { name: 'Bún riêu cua', cal: 400, p: 22, c: 48, f: 12 },
-      { name: 'Hủ tiếu Nam Vang', cal: 450, p: 25, c: 52, f: 13 },
-      { name: 'Bánh cuốn Thanh Trì', cal: 350, p: 16, c: 42, f: 10 },
-    ];
-    const lunchPool = [
-      { name: 'Cơm tấm sườn bì chả', cal: 650, p: 32, c: 70, f: 22 },
-      { name: 'Cơm gà xối mỡ', cal: 600, p: 30, c: 65, f: 20 },
-      { name: 'Bún chả Hà Nội', cal: 550, p: 28, c: 55, f: 18 },
-      { name: 'Cơm rang dưa bò', cal: 580, p: 26, c: 65, f: 18 },
-      { name: 'Mì Quảng', cal: 520, p: 25, c: 58, f: 15 },
-      { name: 'Cơm chiên dương châu', cal: 560, p: 22, c: 68, f: 16 },
-      { name: 'Bánh xèo nhân tôm thịt', cal: 500, p: 24, c: 45, f: 22 },
-      { name: 'Bún thịt nướng', cal: 530, p: 27, c: 58, f: 16 },
-    ];
-    const dinnerPool = [
-      { name: 'Canh chua cá lóc', cal: 350, p: 28, c: 20, f: 10 },
-      { name: 'Gà kho gừng + rau luộc', cal: 400, p: 30, c: 25, f: 12 },
-      { name: 'Cá kho tộ + canh rau', cal: 380, p: 27, c: 22, f: 14 },
-      { name: 'Thịt ba chỉ kho trứng', cal: 450, p: 25, c: 15, f: 28 },
-      { name: 'Đậu hũ sốt cà chua', cal: 300, p: 18, c: 25, f: 12 },
-      { name: 'Lẩu thái hải sản', cal: 420, p: 32, c: 28, f: 14 },
-      { name: 'Sườn xào chua ngọt', cal: 430, p: 24, c: 30, f: 18 },
-      { name: 'Tôm rim + canh bí đao', cal: 370, p: 26, c: 22, f: 12 },
-    ];
+    const pools = getFallbackPoolsByDiet(dietType);
 
-    // Adjust portions based on target calories
-    const ratio = targetCalories / 2000;
-
+    const ratio = Math.max(0.55, Math.min(2.2, targetCalories / pools.baselineDailyKcal));
     const parts = startDate.split('-');
     const baseDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
     let addedCount = 0;
@@ -222,13 +246,16 @@ Return ONLY a JSON array, no markdown:
       current.setDate(current.getDate() + i);
       const dateStr = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
 
-      const bf = breakfastPool[i % breakfastPool.length];
-      const lc = lunchPool[i % lunchPool.length];
-      const dn = dinnerPool[i % dinnerPool.length];
+      const bf = pools.breakfast[i % pools.breakfast.length]!;
+      const lc = pools.lunch[i % pools.lunch.length]!;
+      const dn = pools.dinner[i % pools.dinner.length]!;
 
       for (const [mealType, dish] of [['breakfast', bf], ['lunch', lc], ['dinner', dn]] as const) {
         const recipe: PlanMealRecipeInput = {
-          id: '', name: dish.name, note: '', isCustom: false,
+          id: '',
+          name: dish.name,
+          note: dish.note ?? '',
+          isCustom: false,
           nutrition: {
             calories: Math.round(dish.cal * ratio),
             protein: Math.round(dish.p * ratio),
@@ -243,17 +270,24 @@ Return ONLY a JSON array, no markdown:
     return addedCount;
   }
 
-  // Ước lượng dinh dưỡng (calo, đạm, tinh bột, chất béo) của món ăn bằng Gemini AI. 
-  // Nếu AI từ chối (món ăn không có thật hoặc vô nghĩa), hàm sẽ báo lỗi. 
+  // Ước lượng dinh dưỡng (calo, đạm, tinh bột, chất béo) của món ăn bằng AI (ưu tiên Gemini).
+  // Nếu AI từ chối (món ăn không có thật hoặc vô nghĩa), hàm sẽ báo lỗi.
   // Nếu AI lỗi hệ thống, hàm sẽ tự động dùng thuật toán ước tính dự phòng (fallback).
   private async estimateNutrition(recipeName: string): Promise<{ calories: number; protein: number; carbs: number; fat: number }> {
-    const prompt = `You are a strict nutritionist evaluating food items.
-Evaluate if the string '${recipeName}' represents a real, valid, edible food, dish, or beverage.
-Rules:
-1. If the string is gibberish (e.g., 'a', 'abc', 'asdf'), a random word (e.g., 'car', 'hello'), offensive, or a non-food item, you MUST return exactly: {"valid": false}.
-2. If it is a real food/beverage, estimate its nutritional values for 1 serving and return ONLY a JSON object:
-{"valid": true, "calories": integer, "protein": integer, "carbs": integer, "fat": integer}
-Do not include any markdown formatting, code blocks, or explanations. Just the JSON object.`;
+    const safeName = recipeName.trim().slice(0, 150);
+    if (safeName.length < 2) {
+      throw new Error('Tên món ăn quá ngắn hoặc không hợp lệ. Vui lòng nhập tên món ăn thực tế.');
+    }
+
+    const prompt = [
+      'Bạn là chuyên gia thẩm định dinh dưỡng thực phẩm (chuyên ẩm thực Việt Nam & quốc tế).',
+      `Hãy kiểm tra chuỗi "${safeName}" có phải là món ăn, thực phẩm hoặc đồ uống ăn/uống được có thật hay không.`,
+      'Quy tắc bắt buộc:',
+      '1. Nếu là chuỗi vô nghĩa ("a", "abc", "asdf"), đồ vật/khái niệm không ăn được ("xe máy", "hello") hoặc ngôn từ phản cảm, CHỈ trả về: {"valid": false}.',
+      '2. Nếu là món ăn/đồ uống có thật, ước lượng chuẩn 1 khẩu phần người trưởng thành Việt Nam (thỏa mãn calories ≈ protein*4 + carbs*4 + fat*9) và CHỈ trả về JSON:',
+      '{"valid": true, "calories": integer, "protein": integer, "carbs": integer, "fat": integer}',
+      'Không markdown, không giải thích.',
+    ].join('\n');
 
     const apiResult = await generateContent(prompt);
     if (apiResult && typeof apiResult === 'object' && !Array.isArray(apiResult)) {
@@ -262,19 +296,19 @@ Do not include any markdown formatting, code blocks, or explanations. Just the J
         throw new Error('Tên món ăn không hợp lệ hoặc không có thật.');
       }
       if (o.valid === true || o.valid === 'true' || ('calories' in o && 'protein' in o)) {
-        return { 
-          calories: Number(o.calories || 0), 
-          protein: Number(o.protein || 0), 
-          carbs: Number(o.carbs || 0), 
-          fat: Number(o.fat || 0) 
+        return {
+          calories: Math.max(0, Math.round(Number(o.calories || 0))),
+          protein: Math.max(0, Math.round(Number(o.protein || 0))),
+          carbs: Math.max(0, Math.round(Number(o.carbs || 0))),
+          fat: Math.max(0, Math.round(Number(o.fat || 0))),
         };
       }
     }
-    
-    if (recipeName.trim().length < 3) {
+
+    if (safeName.length < 3) {
       throw new Error('Tên món ăn quá ngắn hoặc không hợp lệ. Vui lòng nhập tên món ăn thực tế.');
     }
-    return estimateNutritionFallback(recipeName);
+    return estimateNutritionFallback(safeName);
   }
 }
 
@@ -319,25 +353,153 @@ function estimateNutritionFallback(recipeName: string): { calories: number; prot
   return nutrition;
 }
 
+interface DietProfile {
+  instructions: string;
+  macroRatio: string;
+  preferred: string;
+  avoid: string;
+}
+
 /**
- * Hướng dẫn chi tiết cho AI theo từng chế độ ăn — giúp AI tạo thực đơn phù hợp.
+ * Hồ sơ hướng dẫn dinh dưỡng chuyên sâu cho từng chế độ ăn để Gemini sinh thực đơn chính xác.
  */
-function getDietInstructions(dietType: string): string {
-  const map: Record<string, string> = {
-    'Cân bằng':
-      'Balanced diet. Mix of protein, carbs, and healthy fats. Include diverse Vietnamese dishes with rice, noodles, meat, seafood, and vegetables.',
-    'Giảm cân':
-      'Weight loss diet. Lower calories, high fiber, lean protein. Prefer light dishes: cháo, gỏi, salad, canh rau, thịt nạc hấp. Avoid fried foods and heavy sauces. Keep portions moderate.',
-    'Tăng cân':
-      'Weight gain diet. Higher calories with nutrient-dense foods. Include cơm nhiều, thịt kho, trứng chiên, xôi, bánh mì. Extra snacks. Protein + carbs focus.',
-    'Chay':
-      'Vegetarian/Vegan diet. NO meat, NO seafood, NO fish sauce. Use tofu, tempeh, mushrooms, beans, vegetables. Vietnamese vegetarian dishes only (cơm chay, canh rau, đậu hũ kho).',
-    'Keto':
-      'Keto diet. Very low carb (<10%), high fat (>60%), moderate protein. NO rice, NO noodles, NO bread. Focus on fatty meats, eggs, avocado, coconut-based dishes.',
-    'Low-carb':
-      'Low-carb diet. Minimize rice, noodles, bread. Focus on protein-rich dishes (grilled meat, fish, eggs) and vegetables. Carbs < 30% of calories.',
-    'High-protein':
-      'High-protein diet. Prioritize meat, fish, eggs, tofu in every meal. Protein > 35% of calories. Include dishes like gà nướng, bò lúc lắc, cá kho, trứng chiên, ức gà hấp.',
+function getDietProfile(dietType: string): DietProfile {
+  const map: Record<string, DietProfile> = {
+    'Cân bằng': {
+      instructions: 'Chế độ ăn cân bằng đầy đủ 4 nhóm chất theo nguyên tắc đĩa ăn 50% rau củ - 25% đạm chất lượng - 25% tinh bột hấp thu chậm.',
+      macroRatio: 'Protein 22–26%, Carbs 48–52%, Fat 24–28%',
+      preferred: 'Cơm gạo lứt/trắng vừa phải, cá, ức gà, thịt nạc, tôm, trứng, đậu phụ, đa dạng rau xanh & canh thanh',
+      avoid: 'Đồ chiên ngập dầu, nước ngọt có đường, thực phẩm siêu chế biến',
+    },
+    'Giảm cân': {
+      instructions: 'Tạo cảm giác no lâu bằng đạm nạc + chất xơ cao, kiểm soát chặt dầu mỡ và tinh bột tinh chế để bảo toàn khối cơ khi giảm mỡ.',
+      macroRatio: 'Protein 30–35%, Carbs 35–42%, Fat 23–28%',
+      preferred: 'Ức gà hấp/áp chảo, cá hấp, tôm luộc, trứng, khoai lang, yến mạch, cơm gạo lứt ít, gỏi/salad, canh rau củ',
+      avoid: 'Chiên ngập dầu, thịt mỡ ba chỉ, da gà, nước sốt béo đặc, bánh ngọt, xôi nhiều mỡ',
+    },
+    'Tăng cân': {
+      instructions: 'Tăng mật độ năng lượng lành mạnh kết hợp đạm cao và tinh bột phức hợp để tăng cân khỏe mạnh (tăng cơ, hạn chế tích mỡ xấu).',
+      macroRatio: 'Protein 25–30%, Carbs 48–52%, Fat 22–27%',
+      preferred: 'Cơm đầy đủ, thịt bò, cá hồi, thịt kho trứng, xôi đậu/gà, bánh mì trứng bơ, sữa hạt, đậu phộng, quả bơ',
+      avoid: 'Đồ ăn nhanh nhiều dầu chuyển hóa (trans fat), nước có gas thay bữa chính',
+    },
+    'Chay': {
+      instructions: 'Thuần thực vật / Chay lành mạnh chuẩn ẩm thực chay Việt Nam, đảm bảo đủ đạm thực vật hoàn chỉnh từ các loại đậu, nấm và hạt.',
+      macroRatio: 'Protein 20–25%, Carbs 50–55%, Fat 22–28%',
+      preferred: 'Đậu hũ non/chiên không dầu, tempeh, nấm đông cô/đùi gà, đậu lăng, đậu gà, hạt chia/óc chó, rau củ, nước tương & gia vị chay',
+      avoid: 'TUYỆT ĐỐI KHÔNG thịt, cá, hải sản, nước dùng xương, nước mắm mặn, mắm tôm',
+    },
+    'Keto': {
+      instructions: 'Chế độ Ketogenic cực ít tinh bột (< 25–35g net carbs/ngày), giàu chất béo tốt và đạm vừa phải để kích hoạt trạng thái đốt mỡ.',
+      macroRatio: 'Protein 20–25%, Carbs 5–10%, Fat 65–72%',
+      preferred: 'Cá hồi, cá thu, thịt ba chỉ/bò áp chảo dầu ô liu, trứng gà, quả bơ, phô mai, cốt dừa không đường, rau lá xanh ít tinh bột (bông cải, cải bó xôi, bí ngòi)',
+      avoid: 'TUYỆT ĐỐI KHÔNG cơm, phở, bún, miến, bánh mì, khoai, ngô, đường, trái cây nhiều ngọt',
+    },
+    'Low-carb': {
+      instructions: 'Giảm mạnh tinh bột tinh chế, tập trung vào đạm chất lượng cao, rau xanh giàu chất xơ và chất béo tốt giúp ổn định đường huyết.',
+      macroRatio: 'Protein 32–38%, Carbs 20–28%, Fat 35–42%',
+      preferred: 'Thịt nạc nướng/áp chảo, cá kho nhạt, hải sản, trứng, đậu phụ, súp lơ, salad rau trộn dầu ô liu, bí đỏ/khoai lang khẩu phần nhỏ',
+      avoid: 'Cơm trắng nhiều, bún/phở nhiều bánh, bánh mì trắng, đồ ngọt có đường',
+    },
+    'High-protein': {
+      instructions: 'Tối ưu tổng hợp cơ bắp và phục hồi vận động với tối thiểu 30–40g đạm mỗi bữa chính từ nguồn thực phẩm ít béo bão hòa.',
+      macroRatio: 'Protein 35–42%, Carbs 35–42%, Fat 20–25%',
+      preferred: 'Ức gà, thăn bò, cá ngừ/cá hồi, tôm sú, lòng trắng + trứng nguyên quả, sữa chua Hy Lạp, đậu hũ, cơm gạo lứt/khoai lang',
+      avoid: 'Bữa ăn chỉ toàn tinh bột thiếu đạm, đồ chiên nhiều mỡ ít đạm',
+    },
   };
   return map[dietType] ?? map['Cân bằng']!;
+}
+
+interface FallbackDish {
+  name: string;
+  cal: number;
+  p: number;
+  c: number;
+  f: number;
+  note?: string;
+}
+
+function getFallbackPoolsByDiet(dietType: string): {
+  baselineDailyKcal: number;
+  breakfast: FallbackDish[];
+  lunch: FallbackDish[];
+  dinner: FallbackDish[];
+} {
+  if (dietType === 'Chay') {
+    return {
+      baselineDailyKcal: 1650,
+      breakfast: [
+        { name: 'Cháo yến mạch nấm hương + sữa đậu nành không đường', cal: 390, p: 18, c: 56, f: 10, note: 'Đủ đạm thực vật và chất xơ hòa tan' },
+        { name: 'Bún riêu chay đậu hũ cà chua (1 tô vừa)', cal: 420, p: 19, c: 60, f: 11, note: 'Dùng nước dùng rau củ ngọt thanh' },
+        { name: 'Bánh mì nguyên cám kẹp bơ sáp & nấm áp chảo', cal: 410, p: 15, c: 52, f: 16, note: 'Giàu chất béo không bão hòa tốt' },
+        { name: 'Phở chay nấm đông cô đậu hũ (1 tô vừa)', cal: 400, p: 18, c: 58, f: 10, note: 'Thêm rau thơm và giá trụng tăng chất xơ' },
+      ],
+      lunch: [
+        { name: 'Cơm gạo lứt + Đậu hũ kho nấm đông cô + Canh cải thảo', cal: 640, p: 28, c: 88, f: 18, note: 'Kho nhạt bằng nước tương ít muối' },
+        { name: 'Cơm chay thập cẩm + Tempeh áp chảo + Bông cải luộc', cal: 660, p: 32, c: 84, f: 20, note: 'Tempeh cung cấp đạm thực vật hoàn chỉnh' },
+        { name: 'Bún trộn đậu hũ nướng sả + Đậu phộng rang + Rau sống', cal: 610, p: 25, c: 82, f: 19, note: 'Dùng nước tương chanh tỏi ớt ít đường' },
+        { name: 'Mì Quảng chay nấm đùi gà & đậu xanh + Rau sống', cal: 630, p: 24, c: 86, f: 18, note: 'Nước nhưn béo nhẹ từ đậu phộng xay' },
+      ],
+      dinner: [
+        { name: 'Canh chua chay nấm đậu hũ + 1/2 chén cơm gạo lứt', cal: 490, p: 22, c: 66, f: 14, note: 'Thanh mát dễ tiêu hóa buổi tối' },
+        { name: 'Đậu hũ non sốt nấm cà chua + Rau muống luộc', cal: 470, p: 24, c: 54, f: 16, note: 'Ưu tiên nấu ít dầu thực vật' },
+        { name: 'Salad đậu gà, quả bơ, dưa leo & hạt óc chó sốt mè', cal: 510, p: 20, c: 50, f: 24, note: 'No lâu nhờ chất xơ và chất béo tốt' },
+        { name: 'Súp bí đỏ đậu lăng đỏ + Đậu hũ nướng nồi chiên', cal: 480, p: 23, c: 62, f: 14, note: 'Giàu vitamin A và đạm dễ hấp thu' },
+      ],
+    };
+  }
+
+  if (dietType === 'Keto' || dietType === 'Low-carb') {
+    const isKeto = dietType === 'Keto';
+    return {
+      baselineDailyKcal: 1700,
+      breakfast: [
+        { name: 'Trứng ốp la 2 quả + 1/2 quả bơ sáp + Rau bina áp chảo', cal: 440, p: 20, c: isKeto ? 8 : 14, f: 35, note: 'Áp chảo bằng dầu ô liu hoặc bơ lạt' },
+        { name: 'Trứng cuộn phô mai & nấm hương + Dưa leo tươi', cal: 420, p: 24, c: isKeto ? 7 : 12, f: 32, note: 'Năng lượng ổn định không tăng đường huyết' },
+        { name: 'Ức gà xé salad rau xanh + Dầu ô liu + Hạt hạnh nhân', cal: 430, p: 32, c: isKeto ? 8 : 15, f: 28, note: 'Không dùng sốt chứa đường' },
+        { name: 'Cá hồi áp chảo 120g + Măng tây xào tỏi bơ', cal: 460, p: 30, c: isKeto ? 6 : 12, f: 34, note: 'Giàu Omega-3 tốt cho tim mạch' },
+      ],
+      lunch: [
+        { name: 'Thăn bò áp chảo 160g + Bông cải xanh xào dầu ô liu', cal: 650, p: 44, c: isKeto ? 10 : 18, f: 46, note: 'Không ăn kèm cơm, tăng lượng rau xanh' },
+        { name: 'Đùi gà nướng thảo mộc nồi chiên không dầu + Salad bơ', cal: 660, p: 42, c: isKeto ? 9 : 16, f: 48, note: 'Nướng 180°C 18 phút không tẩm đường' },
+        { name: 'Cá thu áp chảo sốt chanh bơ 160g + Cải thìa luộc', cal: 640, p: 40, c: isKeto ? 8 : 15, f: 48, note: 'Giữ nguyên chất béo tự nhiên từ cá biển' },
+        { name: 'Thịt nạc vai nướng sả tỏi 160g + Canh cải cúc thịt bằm', cal: 630, p: 42, c: isKeto ? 9 : 16, f: 44, note: 'Ướp gia vị không đường' },
+      ],
+      dinner: [
+        { name: 'Cá lóc hấp gừng hành 150g + Bí ngòi áp chảo dầu ô liu', cal: 520, p: 38, c: isKeto ? 9 : 16, f: 36, note: 'Dễ tiêu hóa, giàu đạm nạc' },
+        { name: 'Tôm sú hấp sả 180g + Salad cải xoăn & trứng luộc', cal: 510, p: 42, c: isKeto ? 8 : 14, f: 32, note: 'Chấm muối tiêu chanh ớt ít đường' },
+        { name: 'Lẩu gà lá é không bún (nhiều rau xanh & nấm tươi)', cal: 540, p: 40, c: isKeto ? 10 : 18, f: 36, note: 'Bỏ qua tinh bột, ăn nhiều rau nấm' },
+        { name: 'Thịt bò xào cần tây nấm hương + Canh rong biển đậu phụ', cal: 530, p: 39, c: isKeto ? 10 : 18, f: 35, note: 'Xào nhanh lửa lớn giữ độ giòn' },
+      ],
+    };
+  }
+
+  return {
+    baselineDailyKcal: 1850,
+    breakfast: [
+      { name: 'Phở bò tái ít bánh phở + Rau thơm (1 tô vừa)', cal: 460, p: 28, c: 56, f: 13, note: 'Hớt bớt váng mỡ trên nước dùng' },
+      { name: 'Bánh mì nguyên cám trứng ốp la 2 quả + Dưa leo', cal: 430, p: 22, c: 48, f: 16, note: 'Áp chảo chống dính với 1 thìa nhỏ dầu' },
+      { name: 'Cháo gà ta xé phay + Hành gừng (1 tô lớn)', cal: 400, p: 26, c: 52, f: 9, note: 'Ấm bụng, dễ tiêu hóa buổi sáng' },
+      { name: 'Bún riêu cua đậu phụ + Rau sống (1 tô vừa)', cal: 450, p: 24, c: 54, f: 14, note: 'Bổ sung canxi tự nhiên từ cua đồng' },
+      { name: 'Hủ tiếu Nam Vang tôm thịt nạc (1 tô vừa)', cal: 460, p: 26, c: 58, f: 13, note: 'Ăn nhiều giá trụng và hẹ' },
+      { name: 'Bánh cuốn nhân thịt mộc nhĩ + Chả lụa 50g', cal: 420, p: 20, c: 56, f: 12, note: 'Pha nước chấm chua ngọt vừa miệng' },
+    ],
+    lunch: [
+      { name: 'Cơm gạo lứt 1 chén + Ức gà nướng mật ong 150g + Canh bí đao', cal: 680, p: 44, c: 82, f: 18, note: 'Nướng nồi chiên không dầu 180°C 15 phút' },
+      { name: 'Cơm trắng 1 chén + Cá hồi áp chảo 140g + Bông cải xanh luộc', cal: 710, p: 40, c: 76, f: 26, note: 'Giàu Omega-3 và chất xơ' },
+      { name: 'Bún chả thịt nạc nướng 150g + Đu đủ cà rốt + Rau sống', cal: 690, p: 38, c: 84, f: 21, note: 'Chọn thịt nạc vai ít mỡ' },
+      { name: 'Cơm gạo lứt 1 chén + Bò lúc lắc ớt chuông 150g + Canh rau ngót', cal: 700, p: 42, c: 78, f: 22, note: 'Xào lửa lớn 3 phút để bò mềm ngọt' },
+      { name: 'Cơm tấm sườn cốt lết nướng 140g + Trứng ốp la + Đồ chua', cal: 740, p: 40, c: 88, f: 24, note: 'Hạn chế mỡ hành, tăng dưa leo cà chua' },
+      { name: 'Mì Quảng tôm thịt gà nạc + Rau sống tổng hợp', cal: 670, p: 36, c: 82, f: 20, note: 'Cân bằng tinh bột, đạm và rau xanh' },
+    ],
+    dinner: [
+      { name: 'Canh chua cá lóc 150g + 2/3 chén cơm + Rau muống luộc', cal: 560, p: 36, c: 68, f: 15, note: 'Bữa tối thanh mát, nhẹ bụng' },
+      { name: 'Gà kho gừng 140g + Bông cải luộc + 2/3 chén cơm gạo lứt', cal: 580, p: 38, c: 66, f: 16, note: 'Kho ít dầu và ít đường' },
+      { name: 'Cá thu kho cà chua 140g + Canh rau cải xanh + 2/3 chén cơm', cal: 570, p: 35, c: 64, f: 18, note: 'Cung cấp đạm cá dễ hấp thu' },
+      { name: 'Tôm rim nhạt 150g + Canh mướp mồng tơi + 2/3 chén cơm', cal: 540, p: 36, c: 66, f: 13, note: 'Giàu đạm ít chất béo bão hòa' },
+      { name: 'Đậu hũ nhồi thịt nạc sốt cà + Canh bí đỏ + 2/3 chén cơm', cal: 560, p: 32, c: 68, f: 17, note: 'Kết hợp đạm động vật và thực vật' },
+      { name: 'Gỏi cuốn tôm thịt 5 cuốn + Súp nấm gà xé (1 chén)', cal: 550, p: 34, c: 70, f: 14, note: 'Nhẹ bụng, giàu rau sống tươi' },
+    ],
+  };
 }

@@ -510,9 +510,9 @@ npm run dev
 | `SMTP_PASS` | ❌ | — | SMTP password / app password |
 | `MAIL_FROM` | ❌ | `CookingWeb <noreply@localhost>` | Địa chỉ gửi email |
 | `RECAPTCHA_SECRET_KEY` | ❌ | — | Google reCAPTCHA v3 secret key |
-| `GROQ_API_KEY` | ❌ | — | Groq LLM API key (ưu tiên cho gợi ý nhanh) |
-| `GEMINI_API_KEY` | ❌ | — | Google Gemini API key cho gợi ý AI dinh dưỡng |
-| `GEMINI_MODEL` | ❌ | `gemini-2.0-flash` | Tên model Gemini cấu hình linh hoạt |
+| `GEMINI_API_KEY` *(hoặc `AI_API_KEY`)* | ❌ | — | Google Gemini API key (ưu tiên số 1 cho gợi ý thực đơn & sản phẩm) |
+| `GEMINI_MODEL` | ❌ | `gemini-3-flash-preview` | Tên model Gemini chính (fallback tự động `gemini-3.1-flash-lite` → `gemini-3.5-flash-lite` → `gemini-2.5-flash`) |
+| `GROQ_API_KEY` | ❌ | — | Groq LLM API key dự phòng (`openai/gpt-oss-120b` → `openai/gpt-oss-20b` khi Gemini hết quota/lỗi) |
 | `CLOUDINARY_CLOUD_NAME` / `API_KEY` / `API_SECRET` | ❌ | — | Lưu trữ ảnh cloud trên Production |
 | `GHN_TOKEN` / `GHN_SHOP_ID` | ❌ | — | Thông tin tích hợp GHN Express |
 | `MOMO_PARTNER_CODE` / `MOMO_ACCESS_KEY` / `MOMO_SECRET_KEY` / `MOMO_REDIRECT_URL` / `MOMO_IPN_URL` | ❌ | — | Cấu hình cổng thanh toán MoMo |

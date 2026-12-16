@@ -54,7 +54,7 @@ function setCachedEntry(
 /* ──────────────────────────────────────────────────────────────
  *  Multi-provider AI — thử lần lượt các provider khả dụng.
  *  Khi 1 provider hết quota (429) hoặc lỗi, tự chuyển sang cái tiếp theo.
- *  Thứ tự ưu tiên: Groq → Gemini → OpenRouter → null
+ *  Thứ tự ưu tiên: Gemini (mặc định gemini-3-flash-preview) → Groq → OpenRouter → null
  * ────────────────────────────────────────────────────────────── */
 
 type AiProvider = {
@@ -66,14 +66,14 @@ type AiProvider = {
 function getProviders(): AiProvider[] {
   const list: AiProvider[] = [];
 
-  // 1. Groq — Llama models, rất nhanh (ưu tiên cao nhất)
+  // 1. Google Gemini (ưu tiên số 1 — hỗ trợ GEMINI_API_KEY hoặc AI_API_KEY)
+  if (env.aiApiKey) list.push({ id: 'gemini', label: 'Gemini', call: callGemini });
+
+  // 2. Groq — Llama models (dự phòng nhanh khi Gemini hết quota / lỗi)
   const groqKey = (process.env.GROQ_API_KEY ?? '').trim();
   if (groqKey) list.push({ id: 'groq', label: 'Groq', call: callGroq });
 
-  // 2. Google Gemini (GEMINI_API_KEY / AI_API_KEY)
-  if (env.aiApiKey) list.push({ id: 'gemini', label: 'Gemini', call: callGemini });
-
-  // 3. OpenRouter — free models
+  // 3. OpenRouter — free models (dự phòng cuối)
   const orKey = (process.env.OPENROUTER_API_KEY ?? '').trim();
   if (orKey) list.push({ id: 'openrouter', label: 'OpenRouter', call: callOpenRouter });
 
@@ -96,9 +96,20 @@ export async function generateContentWithMeta(
   }
 
   const providers = getProviders();
-  for (const provider of providers) {
+  const overallDeadline = Date.now() + timeoutMs;
+
+  for (let i = 0; i < providers.length; i++) {
+    const provider = providers[i]!;
+    const remaining = overallDeadline - Date.now();
+    if (remaining < 2_500) break;
+    const isLast = i === providers.length - 1;
+    // Dành tối đa 75% ngân sách cho provider ưu tiên (Gemini) nếu vẫn còn provider dự phòng phía sau
+    const providerBudget = isLast
+      ? remaining
+      : Math.min(remaining, Math.max(6_000, Math.min(remaining - 4_000, Math.round(timeoutMs * 0.75))));
+
     try {
-      const text = await provider.call(prompt, timeoutMs);
+      const text = await provider.call(prompt, providerBudget);
       if (text) {
         const parsed = parseAiJson(text);
         if (parsed) {
@@ -113,7 +124,7 @@ export async function generateContentWithMeta(
   }
 
   if (providers.length === 0) {
-    console.error('[AI] No API keys configured. Set GROQ_API_KEY, GEMINI_API_KEY/AI_API_KEY, or OPENROUTER_API_KEY.');
+    console.error('[AI] No API keys configured. Set GEMINI_API_KEY (or AI_API_KEY), GROQ_API_KEY, or OPENROUTER_API_KEY.');
   }
   return null;
 }
@@ -129,6 +140,13 @@ export async function generateContent(
 
 /* ──────── Provider: Google Gemini ──────── */
 
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+] as const;
+
 async function callGeminiModel(model: string, prompt: string, timeoutMs: number): Promise<{ status: number; text: string | null }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetch(url, {
@@ -136,7 +154,11 @@ async function callGeminiModel(model: string, prompt: string, timeoutMs: number)
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.aiApiKey },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2 },
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: 8192,
+        responseMimeType: 'application/json',
+      },
     }),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -148,55 +170,98 @@ async function callGeminiModel(model: string, prompt: string, timeoutMs: number)
   }
 
   const json = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
-  return { status: res.status, text: json.candidates?.[0]?.content?.parts?.[0]?.text ?? null };
+  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const text = parts
+    .filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  return { status: res.status, text: text || null };
 }
 
 async function callGemini(prompt: string, timeoutMs: number): Promise<string | null> {
-  const primaryModel = env.geminiModel;
-  const first = await callGeminiModel(primaryModel, prompt, timeoutMs);
-  if (first.text) return first.text;
+  const candidates = Array.from(
+    new Set([env.geminiModel, ...GEMINI_FALLBACK_MODELS].filter(Boolean))
+  );
+  const deadline = Date.now() + timeoutMs;
+  const perModelCap = Math.max(8_000, Math.min(24_000, Math.round(timeoutMs * 0.7)));
 
-  // Fallback sang gemini-2.5-flash nếu model chính trả 404/400 (deprecated hoặc đổi tên)
-  const fallbackModel = primaryModel === 'gemini-2.5-flash' ? 'gemini-2.0-flash' : 'gemini-2.5-flash';
-  if (first.status === 404 || first.status === 400) {
-    const retry = await callGeminiModel(fallbackModel, prompt, timeoutMs);
-    return retry.text;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i]!;
+    const remaining = deadline - Date.now();
+    if (remaining < 2_500) break;
+    const isLast = i === candidates.length - 1;
+    const attemptTimeout = isLast ? remaining : Math.min(perModelCap, remaining);
+
+    try {
+      const res = await callGeminiModel(model, prompt, attemptTimeout);
+      if (res.text) return res.text;
+
+      // Nếu bị 401/403 (sai hoặc khóa API key) thì dừng sớm, chuyển thẳng sang provider khác
+      if (res.status === 401 || res.status === 403) {
+        return null;
+      }
+      // 404/400 (model cũ/không hỗ trợ), 429 (hết quota model này), 500/503 -> thử model Gemini dự phòng tiếp theo
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[AI:Gemini:${model}] failed:`, msg);
+    }
   }
   return null;
 }
 
-/* ──────── Provider: Groq (Llama 3) ──────── */
+/* ──────── Provider: Groq (Backup) ──────── */
+
+const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'] as const;
 
 async function callGroq(prompt: string, timeoutMs: number): Promise<string | null> {
   const apiKey = (process.env.GROQ_API_KEY ?? '').trim();
   const url = 'https://api.groq.com/openai/v1/chat/completions';
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: (process.env.GROQ_MODEL ?? 'llama-3.3-70b-versatile').trim(),
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.2,
-      max_tokens: 4096,
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const configured = (process.env.GROQ_MODEL ?? '').trim();
+  const candidates = Array.from(
+    new Set([configured, ...GROQ_FALLBACK_MODELS].filter(Boolean))
+  );
+  const deadline = Date.now() + timeoutMs;
 
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => '');
-    console.error('[AI:Groq]', res.status, errBody.slice(0, 200));
-    return null;
+  for (const model of candidates) {
+    const remaining = deadline - Date.now();
+    if (remaining < 2_500) break;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.2,
+          max_tokens: 4096,
+        }),
+        signal: AbortSignal.timeout(Math.min(18_000, remaining)),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        console.error(`[AI:Groq:${model}]`, res.status, errBody.slice(0, 200));
+        if (res.status === 401 || res.status === 403) return null;
+        continue;
+      }
+
+      const json = (await res.json()) as {
+        choices?: { message?: { content?: string } }[];
+      };
+      const content = json.choices?.[0]?.message?.content ?? null;
+      if (content) return content;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[AI:Groq:${model}] failed:`, msg);
+    }
   }
-
-  const json = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
-  };
-  return json.choices?.[0]?.message?.content ?? null;
+  return null;
 }
 
 /* ──────── Provider: OpenRouter (Free models) ──────── */

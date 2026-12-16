@@ -74,7 +74,7 @@ marketplaceRouter.get('/bundles/:slug', asyncHandler(async (req, res) => {
  * Smart Features (AI-powered)
  * ================================================================ */
 
-// GET /api/marketplace/smart/recommend — AI gợi ý sản phẩm (Groq ưu tiên)
+// GET /api/marketplace/smart/recommend — AI gợi ý sản phẩm (Gemini ưu tiên)
 marketplaceRouter.get('/smart/recommend', asyncHandler(async (req, res) => {
   const result = await marketplaceService.getAiRecommendations({
     recipe_title: req.query.recipe_title as string,

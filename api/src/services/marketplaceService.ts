@@ -530,7 +530,7 @@ export async function getBundleDetail(slugRaw: unknown) {
 
 /**
  * AI-powered product recommendations.
- * Dùng Groq (ưu tiên) để gợi ý sản phẩm phù hợp dựa trên context.
+ * Dùng Gemini (ưu tiên 1 -> Groq -> OpenRouter) để gợi ý sản phẩm phù hợp dựa trên context.
  */
 export async function getAiRecommendations(query: {
   recipe_title?: unknown;
@@ -579,14 +579,17 @@ Response format (JSON only, no explanation):
 {"recommended_ids": [1, 2, 3, ...], "reason": "brief explanation in Vietnamese"}`;
 
   try {
-    const aiResult = await aiService.generateContent(prompt, false, 15_000);
-    if (aiResult && typeof aiResult === 'object' && 'recommended_ids' in aiResult) {
+    const generated = await aiService.generateContentWithMeta(prompt, false, 18_000);
+    const aiResult = generated?.data;
+    if (generated && aiResult && typeof aiResult === 'object' && 'recommended_ids' in aiResult) {
       const ids = (aiResult as { recommended_ids: number[] }).recommended_ids;
       if (Array.isArray(ids) && ids.length > 0) {
-        const validIds = ids.filter(id => typeof id === 'number' && id > 0).slice(0, 10);
-        const products = await marketplaceRepo.getProductsByIds(validIds);
-        const reason = (aiResult as { reason?: string }).reason ?? '';
-        return { recommendations: products, reason, source: 'ai' };
+        const validIds = ids.filter(id => typeof id === 'number' && Number.isInteger(id) && id > 0).slice(0, 10);
+        const products = validIds.length > 0 ? await marketplaceRepo.getProductsByIds(validIds) : [];
+        if (products.length > 0) {
+          const reason = (aiResult as { reason?: string }).reason ?? '';
+          return { recommendations: products, reason, source: 'ai', provider: generated.provider };
+        }
       }
     }
   } catch (err) {

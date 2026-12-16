@@ -46,6 +46,24 @@ function fallbackCalories(input: {
   return Math.max(1000, Math.min(6000, Math.round(adjusted)));
 }
 
+function fallbackMacros(targetCalories: number, dietType: string): { protein_g: number; carbs_g: number; fat_g: number } {
+  const ratios: Record<string, [number, number, number]> = {
+    'Cân bằng': [0.25, 0.50, 0.25],
+    'Giảm cân': [0.32, 0.40, 0.28],
+    'Tăng cân': [0.27, 0.50, 0.23],
+    'Chay': [0.22, 0.53, 0.25],
+    'Keto': [0.23, 0.08, 0.69],
+    'Low-carb': [0.35, 0.25, 0.40],
+    'High-protein': [0.38, 0.39, 0.23],
+  };
+  const [pPct, cPct, fPct] = ratios[dietType] ?? ratios['Cân bằng']!;
+  return {
+    protein_g: Math.round((targetCalories * pPct) / 4),
+    carbs_g: Math.round((targetCalories * cPct) / 4),
+    fat_g: Math.round((targetCalories * fPct) / 9),
+  };
+}
+
 healthRouter.get('/dashboard', requireAuth, asyncHandler(async (req, res) => {
   const stats = await healthRepo.getNutritionDashboardStats(pool, req.session.userId!);
   res.json({ success: true, stats });
@@ -58,7 +76,7 @@ healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(a
   const gender = String(req.body?.gender ?? '').trim().toLowerCase();
   const activityLevel = String(req.body?.activity_level ?? '').trim().toLowerCase();
   const goal = String(req.body?.goal ?? '').trim().toLowerCase();
-  const dietType = String(req.body?.diet_type ?? '').trim();
+  const dietType = String(req.body?.diet_type ?? '').trim().slice(0, 50) || 'Cân bằng';
 
   if (!age || !heightCm || !weightKg || !gender || !activityLevel || !goal) {
     res.status(422).json({ success: false, message: 'Thiếu dữ liệu để tính calo.' });
@@ -73,13 +91,18 @@ healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(a
     activityLevel,
     goal,
   });
+  const bmi = Number((weightKg / ((heightCm / 100) ** 2)).toFixed(1));
 
   const prompt = [
-    'Bạn là chuyên gia dinh dưỡng. Trả về JSON thuần, không markdown.',
-    'Nhiệm vụ: gợi ý mức kcal/ngày hợp lý, an toàn.',
+    'Bạn là Chuyên gia Dinh dưỡng Lâm sàng & Huấn luyện viên Thể hình. CHỈ trả về JSON thuần hợp lệ, không markdown.',
+    'Phương pháp tính bắt buộc:',
+    '1. Tính BMR theo công thức Mifflin-St Jeor và TDEE theo mức vận động.',
+    '2. Điều chỉnh mục tiêu calo an toàn theo goal: lose (thâm hụt 350–500 kcal, không thấp hơn 1200 kcal với nữ / 1500 kcal với nam trừ trường hợp đặc biệt), maintain (~TDEE), gain (thặng dư 250–400 kcal).',
+    '3. Phân bổ protein_g, carbs_g, fat_g khớp chính xác với diet_type (VD: Keto carbs <= 10%, High-protein >= 35%, Giảm cân protein >= 30%) và thỏa mãn protein_g*4 + carbs_g*4 + fat_g*9 xấp xỉ target_calories (±5%).',
+    '4. Viết "notes" tiếng Việt ngắn gọn (2–3 câu): nêu ngắn BMI/TDEE ước tính, lý do chọn mức kcal/macro này và 1 mẹo áp dụng thực tế cho bữa ăn Việt Nam.',
     'JSON schema bắt buộc:',
-    '{"target_calories": number, "protein_g": number, "carbs_g": number, "fat_g": number, "notes": string}',
-    `Input: age=${age}, height_cm=${heightCm}, weight_kg=${weightKg}, gender=${gender}, activity=${activityLevel}, goal=${goal}, diet_type=${dietType || 'Cân bằng'}`,
+    '{"target_calories": integer, "protein_g": integer, "carbs_g": integer, "fat_g": integer, "notes": string}',
+    `Hồ sơ người dùng: tuổi=${age}, chiều cao=${heightCm}cm, cân nặng=${weightKg}kg (BMI=${bmi}), giới tính=${gender}, vận động=${activityLevel}, mục tiêu=${goal}, chế độ ăn="${dietType}".`,
     'Ràng buộc: target_calories từ 1000 đến 6000.',
   ].join('\n');
 
@@ -98,15 +121,22 @@ healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(a
 
   const aiTarget = normalizePositiveNumber(aiResult?.target_calories);
   const targetCalories = aiTarget ? Math.max(1000, Math.min(6000, Math.round(aiTarget))) : fallback;
+  const macroFallback = fallbackMacros(targetCalories, dietType);
+  const aiProtein = normalizePositiveNumber(aiResult?.protein_g);
+  const aiCarbs = normalizePositiveNumber(aiResult?.carbs_g);
+  const aiFat = normalizePositiveNumber(aiResult?.fat_g);
 
   res.json({
     success: true,
     data: {
       target_calories: targetCalories,
-      protein_g: Number(aiResult?.protein_g ?? 0) || 0,
-      carbs_g: Number(aiResult?.carbs_g ?? 0) || 0,
-      fat_g: Number(aiResult?.fat_g ?? 0) || 0,
-      notes: String(aiResult?.notes ?? 'Gợi ý kcal được tính từ chỉ số cơ thể và mục tiêu.'),
+      protein_g: aiProtein ? Math.round(aiProtein) : macroFallback.protein_g,
+      carbs_g: aiCarbs ? Math.round(aiCarbs) : macroFallback.carbs_g,
+      fat_g: aiFat ? Math.round(aiFat) : macroFallback.fat_g,
+      notes: String(
+        aiResult?.notes ||
+          `BMI ước tính ${bmi}. Gợi ý ${targetCalories} kcal/ngày được tính theo Mifflin-St Jeor và cân đối macro cho chế độ "${dietType}".`
+      ),
       source: aiTarget && aiProvider ? aiProvider : 'fallback',
     },
   });

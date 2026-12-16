@@ -1,7 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import https from 'node:https';
-import nodemailer from 'nodemailer';
-import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
+import nodemailer, { type Transporter, type SMTPTransportOptions } from 'nodemailer';
 import { env } from '../env.js';
 
 export type OtpEmailPurpose = 'register' | 'reset' | 'email_change';
@@ -15,7 +14,7 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-let transporter: nodemailer.Transporter | null = null;
+let transporter: Transporter | null = null;
 const brevoEndpoint = new URL('https://api.brevo.com/v3/smtp/email');
 
 async function resolveSmtpHost(host: string): Promise<string> {
@@ -28,11 +27,11 @@ async function resolveSmtpHost(host: string): Promise<string> {
   }
 }
 
-async function getTransporter(): Promise<nodemailer.Transporter | null> {
+async function getTransporter(): Promise<Transporter | null> {
   if (!env.smtpHost || !env.smtpUser) return null;
   if (!transporter) {
     const smtpHost = await resolveSmtpHost(env.smtpHost);
-    const options: SMTPTransport.Options = {
+    const options: SMTPTransportOptions = {
       host: smtpHost,
       port: env.smtpPort,
       secure: env.smtpSecure,

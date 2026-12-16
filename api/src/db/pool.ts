@@ -5,7 +5,7 @@ import { env } from '../env.js';
 types.setTypeParser(1700, (val: string) => parseFloat(val));
 
 const commonPoolOptions = {
-  ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
+  ssl: env.db.ssl ? { rejectUnauthorized: env.db.sslRejectUnauthorized } : undefined,
   max: 10,
   connectionTimeoutMillis: 10_000,
   idleTimeoutMillis: 30_000,

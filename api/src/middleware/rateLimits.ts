@@ -143,3 +143,33 @@ export const reviewCreateRateLimit = rateLimit({
     });
   },
 });
+
+/* ── AI Endpoints Rate Limits (bảo vệ quota Gemini/Groq) ── */
+
+export const aiNutritionRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRequests,
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      message: 'Bạn đã gửi quá nhiều yêu cầu AI dinh dưỡng. Vui lòng thử lại sau 15 phút.',
+    });
+  },
+});
+
+export const aiRecommendRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRequests,
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      message: 'Quá nhiều yêu cầu gợi ý sản phẩm AI. Vui lòng thử lại sau ít phút.',
+    });
+  },
+});

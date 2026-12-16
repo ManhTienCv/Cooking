@@ -55,6 +55,7 @@ export const env = {
   db: {
     connectionString: rawDatabaseUrl || undefined,
     ssl: useSsl,
+    sslRejectUnauthorized: (process.env.DB_SSL_REJECT_UNAUTHORIZED ?? 'true').toLowerCase() !== 'false',
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT) || 5432,
     user: process.env.DB_USER ?? 'Cooking',
@@ -115,7 +116,7 @@ export const env = {
     apiUrl: (process.env.GHN_API_URL ?? 'https://online-gateway.ghn.vn/shiip/public-api').trim().replace(/\/+$/, ''),
     apiToken: (process.env.GHN_API_TOKEN ?? '').trim(),
     shopId: Number(process.env.GHN_SHOP_ID) || 0,
-    verifySsl: (process.env.GHN_VERIFY_SSL ?? 'true').toLowerCase() !== 'false',
+    verifySsl: isProduction() ? true : (process.env.GHN_VERIFY_SSL ?? 'true').toLowerCase() !== 'false',
     senderDistrictId: Number(process.env.GHN_SENDER_DISTRICT_ID) || 1485,
     senderWardCode: String(process.env.GHN_SENDER_WARD_CODE ?? '1A0607').replace(/['"]/g, '').trim(),
     maxCodAmount: Math.max(0, Number(process.env.GHN_MAX_COD_AMOUNT) || 50_000_000),

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { requireCsrf } from '../middleware/csrf.js';
 import {
+  aiRecommendRateLimit,
   orderCreateRateLimit,
   reviewCreateRateLimit,
 } from '../middleware/rateLimits.js';
@@ -75,7 +76,7 @@ marketplaceRouter.get('/bundles/:slug', asyncHandler(async (req, res) => {
  * ================================================================ */
 
 // GET /api/marketplace/smart/recommend — AI gợi ý sản phẩm (Gemini ưu tiên)
-marketplaceRouter.get('/smart/recommend', asyncHandler(async (req, res) => {
+marketplaceRouter.get('/smart/recommend', aiRecommendRateLimit, asyncHandler(async (req, res) => {
   const result = await marketplaceService.getAiRecommendations({
     recipe_title: req.query.recipe_title as string,
     ingredients: req.query.ingredients as string,

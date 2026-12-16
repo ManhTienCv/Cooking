@@ -5,6 +5,7 @@ import { generateContentWithMeta, type AiProviderName } from '../services/aiServ
 import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { requireCsrf } from '../middleware/csrf.js';
+import { aiNutritionRateLimit } from '../middleware/rateLimits.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 
 export const healthRouter = Router();
@@ -69,7 +70,7 @@ healthRouter.get('/dashboard', requireAuth, asyncHandler(async (req, res) => {
   res.json({ success: true, stats });
 }));
 
-healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
+healthRouter.post('/ai/calorie-target', requireAuth, aiNutritionRateLimit, requireCsrf, asyncHandler(async (req, res) => {
   const age = normalizePositiveNumber(req.body?.age);
   const heightCm = normalizePositiveNumber(req.body?.height_cm);
   const weightKg = normalizePositiveNumber(req.body?.weight_kg);
@@ -163,7 +164,7 @@ healthRouter.get('/plans/:id', requireAuth, asyncHandler(async (req, res) => {
   res.json({ success: true, plan });
 }));
 
-healthRouter.post('/plans', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
+healthRouter.post('/plans', requireAuth, aiNutritionRateLimit, requireCsrf, asyncHandler(async (req, res) => {
   const userId = req.session.userId!;
   const body = (req.body ?? {}) as Record<string, unknown>;
   const startDateRaw = String(body.start_date ?? '').trim();

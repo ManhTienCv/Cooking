@@ -27,7 +27,7 @@ function poolConfig(database?: string) {
   if (env.db.connectionString) {
     return {
       connectionString: env.db.connectionString,
-      ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
+      ssl: env.db.ssl ? { rejectUnauthorized: env.db.sslRejectUnauthorized } : undefined,
     };
   }
   return {
@@ -36,7 +36,7 @@ function poolConfig(database?: string) {
     user: env.db.user,
     password: env.db.password,
     database: database ?? env.db.database,
-    ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl: env.db.ssl ? { rejectUnauthorized: env.db.sslRejectUnauthorized } : undefined,
   };
 }
 

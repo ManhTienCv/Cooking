@@ -110,3 +110,6 @@ list_users.ts
 reset_password.ts
 scratch/
 text*.md
+
+# Internal QA / audit reports (keep local only)
+docs/FINAL_QA_CHECKLIST.md

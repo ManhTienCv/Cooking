@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { apiFetch } from '../lib/api';
 
 export interface OrderNotification {
   id: string;
@@ -39,7 +40,7 @@ function saveStored(ns: OrderNotification[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(ns.slice(0, 50)));
 }
 
-export function NotificationProvider({ children, role }: { children: ReactNode; role: 'seller' | 'admin' | 'buyer' }) {
+export function NotificationProvider({ children, role }: { children: ReactNode; role: 'admin' | 'buyer' }) {
   const [notifications, setNotifications] = useState<OrderNotification[]>(loadStored);
   const lastCheckRef = useRef(0);
 
@@ -54,30 +55,25 @@ export function NotificationProvider({ children, role }: { children: ReactNode; 
     });
   }, []);
 
-  // Poll for new orders (seller/admin)
+  // Poll for new orders (admin direct store)
   useEffect(() => {
-    if (role === 'buyer') return;
+    if (role !== 'admin') return;
     lastCheckRef.current = Date.now();
 
-    const endpoint = role === 'admin'
-      ? '/api/admin/marketplace/orders?limit=5'
-      : '/api/marketplace/seller/orders?limit=5';
+    const endpoint = '/api/admin/marketplace/orders?limit=5';
 
-    let timer: ReturnType<typeof setInterval>;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let stopped = false;
 
     const check = async () => {
+      if (stopped) return;
       try {
-        if (role === 'seller') {
-          const settingsRes = await fetch('/api/marketplace/seller/settings', { credentials: 'include' });
-          if (settingsRes.ok) {
-            const settingsData = await settingsRes.json();
-            if (settingsData.settings?.order_notifications === false) {
-              lastCheckRef.current = Date.now();
-              return;
-            }
-          }
+        const res = await apiFetch(endpoint);
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          stopped = true;
+          if (timer) clearInterval(timer);
+          return;
         }
-        const res = await fetch(endpoint, { credentials: 'include' });
         if (!res.ok) return;
         const data = await res.json();
         const orders = data.orders ?? data.data?.orders ?? [];
@@ -103,7 +99,11 @@ export function NotificationProvider({ children, role }: { children: ReactNode; 
       timer = setInterval(() => void check(), POLL_INTERVAL);
     }, 2000);
 
-    return () => { clearTimeout(initialTimer); clearInterval(timer); };
+    return () => {
+      stopped = true;
+      clearTimeout(initialTimer);
+      if (timer) clearInterval(timer);
+    };
   }, [role, addNotification]);
 
   const markRead = useCallback((id: string) => {

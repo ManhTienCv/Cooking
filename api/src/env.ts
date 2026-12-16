@@ -64,17 +64,22 @@ export const env = {
     database: process.env.DB_NAME ?? 'CookingDB',
   },
   sessionSecret: getEnvOrDefault('SESSION_SECRET', 'dev-only-change-me'),
-  corsOrigins: (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+  corsOrigins: (process.env.CORS_ORIGIN ?? (isProduction() ? '' : 'http://localhost:5173'))
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
-  aiApiKey: process.env.AI_API_KEY ?? '',
+  aiApiKey: (process.env.GEMINI_API_KEY ?? process.env.AI_API_KEY ?? '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-2.0-flash').trim() || 'gemini-2.0-flash',
+  frontendUrl: (process.env.FRONTEND_URL ?? '').trim().replace(/\/+$/, ''),
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
 
   /** SMTP — để gửi OTP; nếu trống, dev sẽ log OTP ra console */
   smtpHost: process.env.SMTP_HOST ?? '',
   smtpPort: Number(process.env.SMTP_PORT) || 587,
   smtpSecure: (process.env.SMTP_SECURE ?? '').toLowerCase() === 'true',
+  smtpRejectUnauthorized: isProduction()
+    ? true
+    : (process.env.SMTP_REJECT_UNAUTHORIZED ?? 'true').toLowerCase() !== 'false',
   smtpUser: process.env.SMTP_USER ?? '',
   smtpPass: process.env.SMTP_PASS ?? '',
   mailFrom: process.env.MAIL_FROM ?? 'CookingWeb <noreply@localhost>',
@@ -96,25 +101,41 @@ export const env = {
   recaptchaSecretKey: process.env.RECAPTCHA_SECRET_KEY ?? '',
   recaptchaMinScore: Number(process.env.RECAPTCHA_MIN_SCORE) || 0.5,
 
-  /** GHN Express API */
-  ghn: {
-    apiUrl: process.env.GHN_API_URL ?? 'https://online-gateway.ghn.vn/shiip/public-api',
-    apiToken: process.env.GHN_API_TOKEN ?? '5a8e6646-a763-11f1-be93-ea52ad3d88b7',
-    shopId: Number(process.env.GHN_SHOP_ID) || 6643423,
-    verifySsl: (process.env.GHN_VERIFY_SSL ?? 'false').toLowerCase() !== 'false',
-    senderDistrictId: Number(process.env.GHN_SENDER_DISTRICT_ID) || 1485,
-    senderWardCode: String(process.env.GHN_SENDER_WARD_CODE ?? '1A0607').replace(/['"]/g, ''),
+  /** Cloud image storage (Cloudinary — optional; falls back to validated compressed Data URI) */
+  cloudinary: {
+    cloudName: (process.env.CLOUDINARY_CLOUD_NAME ?? '').trim(),
+    apiKey: (process.env.CLOUDINARY_API_KEY ?? '').trim(),
+    apiSecret: (process.env.CLOUDINARY_API_SECRET ?? '').trim(),
+    uploadPreset: (process.env.CLOUDINARY_UPLOAD_PRESET ?? '').trim(),
+    folder: (process.env.CLOUDINARY_FOLDER ?? 'cookingboy').trim() || 'cookingboy',
   },
 
-  /** MoMo Sandbox All-In-One Payment Gateway (Napas ATM + QR + Visa) */
+  /** GHN Express API */
+  ghn: {
+    apiUrl: (process.env.GHN_API_URL ?? 'https://online-gateway.ghn.vn/shiip/public-api').trim().replace(/\/+$/, ''),
+    apiToken: (process.env.GHN_API_TOKEN ?? '').trim(),
+    shopId: Number(process.env.GHN_SHOP_ID) || 0,
+    verifySsl: (process.env.GHN_VERIFY_SSL ?? 'true').toLowerCase() !== 'false',
+    senderDistrictId: Number(process.env.GHN_SENDER_DISTRICT_ID) || 1485,
+    senderWardCode: String(process.env.GHN_SENDER_WARD_CODE ?? '1A0607').replace(/['"]/g, '').trim(),
+    maxCodAmount: Math.max(0, Number(process.env.GHN_MAX_COD_AMOUNT) || 50_000_000),
+  },
+
+  /** MoMo All-In-One Payment Gateway (Napas ATM + QR + Visa) */
   momo: {
-    partnerCode: process.env.MOMO_PARTNER_CODE ?? 'MOMOBKUN20180529',
-    accessKey: process.env.MOMO_ACCESS_KEY ?? 'klm05TvNBzhg7h7j',
-    secretKey: process.env.MOMO_SECRET_KEY ?? 'at67qH6mk8w5Y1nAyMoYKMWACiEi2bsa',
-    endpoint: process.env.MOMO_ENDPOINT ?? 'https://test-payment.momo.vn/v2/gateway/api/create',
-    redirectUrl: process.env.MOMO_REDIRECT_URL ?? 'http://127.0.0.1:8000/payment/momo/callback',
-    ipnUrl: process.env.MOMO_IPN_URL ?? 'http://127.0.0.1:8000/api/v1/payment/momo/ipn',
-    requestType: process.env.MOMO_REQUEST_TYPE ?? 'payWithMethod',
-    verifySsl: (process.env.MOMO_VERIFY_SSL ?? 'false').toLowerCase() !== 'false',
+    partnerCode: (process.env.MOMO_PARTNER_CODE ?? (isProduction() ? '' : 'MOMOBKUN20180529')).trim(),
+    accessKey: (process.env.MOMO_ACCESS_KEY ?? (isProduction() ? '' : 'klm05TvNBzhg7h7j')).trim(),
+    secretKey: (process.env.MOMO_SECRET_KEY ?? (isProduction() ? '' : 'at67qH6mk8w5Y1nAyMoYKMWACiEi2bsa')).trim(),
+    endpoint: (process.env.MOMO_ENDPOINT ?? 'https://test-payment.momo.vn/v2/gateway/api/create').trim(),
+    redirectUrl: (
+      process.env.MOMO_REDIRECT_URL ??
+      (isProduction() ? '' : `http://localhost:${Number(process.env.PORT) || 3001}/payment/momo/callback`)
+    ).trim(),
+    ipnUrl: (
+      process.env.MOMO_IPN_URL ??
+      (isProduction() ? '' : `http://localhost:${Number(process.env.PORT) || 3001}/api/v1/payment/momo/ipn`)
+    ).trim(),
+    requestType: (process.env.MOMO_REQUEST_TYPE ?? 'payWithMethod').trim(),
+    verifySsl: isProduction() ? true : (process.env.MOMO_VERIFY_SSL ?? 'true').toLowerCase() !== 'false',
   },
 };

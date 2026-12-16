@@ -559,32 +559,6 @@ export const adminRepo = {
     return (rowCount ?? 0) > 0;
   },
 
-  async getSellers(limit: number, offset: number) {
-    const dataResult = await pool.query(
-      `SELECT sp.*, u.full_name, u.email 
-       FROM seller_profiles sp
-       JOIN users u ON u.id = sp.user_id
-       ORDER BY sp.created_at DESC
-       LIMIT $1 OFFSET $2`,
-      [limit, offset]
-    );
-    
-    const countResult = await pool.query(`SELECT COUNT(*) AS total FROM seller_profiles`);
-    
-    return {
-      sellers: dataResult.rows,
-      total: Number(countResult.rows[0]?.total || 0)
-    };
-  },
-
-  async verifySeller(sellerId: number, isVerified: boolean) {
-    const { rowCount } = await pool.query(
-      `UPDATE seller_profiles SET is_verified = $1, updated_at = NOW() WHERE user_id = $2`,
-      [isVerified, sellerId]
-    );
-    return (rowCount ?? 0) > 0;
-  },
-
   async getMarketplaceOrders(status: string, limit: number, offset: number) {
     const conditions = ['1=1'];
     const params: (string | number)[] = [];
@@ -614,18 +588,4 @@ export const adminRepo = {
       total: Number(countResult.rows[0]?.total ?? 0)
     };
   },
-
-  async getWithdrawals(limit: number, offset: number) {
-    const res = await pool.query(
-      `SELECT w.*, u.full_name as fullname, u.email, b.bank_name, b.account_number, b.account_name 
-       FROM withdrawal_requests w 
-       JOIN users u ON w.user_id = u.id 
-       JOIN user_bank_accounts b ON w.bank_account_id = b.id 
-       ORDER BY w.created_at DESC 
-       LIMIT $1 OFFSET $2`,
-      [limit, offset]
-    );
-    const countRes = await pool.query('SELECT count(*) FROM withdrawal_requests');
-    return { withdrawals: res.rows, total: parseInt(countRes.rows[0].count) };
-  }
 };

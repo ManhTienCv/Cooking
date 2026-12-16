@@ -1,66 +1,100 @@
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { env } from '../env.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CACHE_DIR = resolve(__dirname, '../../cache');
-const CACHE_DURATION_SEC = 2592000;
-function cachePathSync(prompt: string): string {
-  if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-  return resolve(CACHE_DIR, `${createHash('md5').update(prompt).digest('hex')}.json`);
+export type AiProviderName = 'groq' | 'gemini' | 'openrouter';
+
+interface CacheEntry {
+  expiresAt: number;
+  payload: Record<string, unknown> | unknown[];
+  provider: AiProviderName;
+}
+
+/** Bounded in-memory LRU/TTL cache — avoids blocking writeFileSync on ephemeral Render disk */
+const MAX_CACHE_ENTRIES = 200;
+const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const memoryCache = new Map<string, CacheEntry>();
+
+function cacheKeyForPrompt(prompt: string): string {
+  return createHash('sha256').update(prompt).digest('hex');
+}
+
+function getCachedEntry(key: string): CacheEntry | null {
+  const entry = memoryCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    memoryCache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+  return entry;
+}
+
+function setCachedEntry(
+  key: string,
+  payload: Record<string, unknown> | unknown[],
+  provider: AiProviderName
+): void {
+  if (memoryCache.has(key)) {
+    memoryCache.delete(key);
+  } else if (memoryCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      memoryCache.delete(oldestKey);
+    }
+  }
+  memoryCache.set(key, {
+    expiresAt: Date.now() + CACHE_TTL_MS,
+    payload,
+    provider,
+  });
 }
 
 /* ──────────────────────────────────────────────────────────────
- *  Multi-provider AI — thử lần lượt các provider miễn phí.
+ *  Multi-provider AI — thử lần lượt các provider khả dụng.
  *  Khi 1 provider hết quota (429) hoặc lỗi, tự chuyển sang cái tiếp theo.
- *  Thứ tự ưu tiên: Groq → Gemini → OpenRouter free → null
+ *  Thứ tự ưu tiên: Groq → Gemini → OpenRouter → null
  * ────────────────────────────────────────────────────────────── */
 
 type AiProvider = {
-  name: string;
+  id: AiProviderName;
+  label: string;
   call: (prompt: string, timeoutMs: number) => Promise<string | null>;
 };
 
-/** Danh sách providers – được nối vào runtime dựa trên env keys khả dụng. */
 function getProviders(): AiProvider[] {
   const list: AiProvider[] = [];
 
-  // 1. Groq — Llama models, rất nhanh, free 30 req/min (ưu tiên cao nhất)
-  const groqKey = process.env.GROQ_API_KEY ?? '';
-  if (groqKey) list.push({ name: 'Groq', call: callGroq });
+  // 1. Groq — Llama models, rất nhanh (ưu tiên cao nhất)
+  const groqKey = (process.env.GROQ_API_KEY ?? '').trim();
+  if (groqKey) list.push({ id: 'groq', label: 'Groq', call: callGroq });
 
-  // 2. Google Gemini (AI_API_KEY)
-  if (env.aiApiKey) list.push({ name: 'Gemini', call: callGemini });
+  // 2. Google Gemini (GEMINI_API_KEY / AI_API_KEY)
+  if (env.aiApiKey) list.push({ id: 'gemini', label: 'Gemini', call: callGemini });
 
-  // 3. OpenRouter — free models (meta-llama, mistral, etc.)
-  const orKey = process.env.OPENROUTER_API_KEY ?? '';
-  if (orKey) list.push({ name: 'OpenRouter', call: callOpenRouter });
+  // 3. OpenRouter — free models
+  const orKey = (process.env.OPENROUTER_API_KEY ?? '').trim();
+  if (orKey) list.push({ id: 'openrouter', label: 'OpenRouter', call: callOpenRouter });
 
   return list;
 }
 
 /* ──────── Public API ──────── */
 
-export async function generateContent(
+export async function generateContentWithMeta(
   prompt: string,
   forceRefresh = false,
   timeoutMs = 30_000
-): Promise<Record<string, unknown> | unknown[] | null> {
-  // Check cache
-  const file = cachePathSync(prompt);
-  if (!forceRefresh && existsSync(file)) {
-    try {
-      const raw = readFileSync(file, 'utf8');
-      const data = JSON.parse(raw) as { timestamp: number; payload: unknown };
-      if (data.payload && Date.now() / 1000 - data.timestamp < CACHE_DURATION_SEC) {
-        return data.payload as Record<string, unknown>;
-      }
-    } catch { /* ignore corrupt cache */ }
+): Promise<{ data: Record<string, unknown> | unknown[]; provider: AiProviderName } | null> {
+  const key = cacheKeyForPrompt(prompt);
+  if (!forceRefresh) {
+    const cached = getCachedEntry(key);
+    if (cached) {
+      return { data: cached.payload, provider: cached.provider };
+    }
   }
 
-  // Try each provider in order
   const providers = getProviders();
   for (const provider of providers) {
     try {
@@ -68,26 +102,35 @@ export async function generateContent(
       if (text) {
         const parsed = parseAiJson(text);
         if (parsed) {
-          writeFileSync(file, JSON.stringify({ timestamp: Math.floor(Date.now() / 1000), payload: parsed }));
-          return parsed;
+          setCachedEntry(key, parsed, provider.id);
+          return { data: parsed, provider: provider.id };
         }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[AI] ${provider.name} failed:`, msg);
+      console.error(`[AI] ${provider.label} failed:`, msg);
     }
   }
 
   if (providers.length === 0) {
-    console.error('[AI] No API keys configured. Set AI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in .env');
+    console.error('[AI] No API keys configured. Set GROQ_API_KEY, GEMINI_API_KEY/AI_API_KEY, or OPENROUTER_API_KEY.');
   }
   return null;
 }
 
+export async function generateContent(
+  prompt: string,
+  forceRefresh = false,
+  timeoutMs = 30_000
+): Promise<Record<string, unknown> | unknown[] | null> {
+  const result = await generateContentWithMeta(prompt, forceRefresh, timeoutMs);
+  return result?.data ?? null;
+}
+
 /* ──────── Provider: Google Gemini ──────── */
 
-async function callGemini(prompt: string, timeoutMs: number): Promise<string | null> {
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
+async function callGeminiModel(model: string, prompt: string, timeoutMs: number): Promise<{ status: number; text: string | null }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.aiApiKey },
@@ -100,20 +143,34 @@ async function callGemini(prompt: string, timeoutMs: number): Promise<string | n
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
-    console.error('[AI:Gemini]', res.status, errBody.slice(0, 200));
-    return null;
+    console.error(`[AI:Gemini:${model}]`, res.status, errBody.slice(0, 200));
+    return { status: res.status, text: null };
   }
 
   const json = (await res.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
-  return json.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+  return { status: res.status, text: json.candidates?.[0]?.content?.parts?.[0]?.text ?? null };
+}
+
+async function callGemini(prompt: string, timeoutMs: number): Promise<string | null> {
+  const primaryModel = env.geminiModel;
+  const first = await callGeminiModel(primaryModel, prompt, timeoutMs);
+  if (first.text) return first.text;
+
+  // Fallback sang gemini-2.5-flash nếu model chính trả 404/400 (deprecated hoặc đổi tên)
+  const fallbackModel = primaryModel === 'gemini-2.5-flash' ? 'gemini-2.0-flash' : 'gemini-2.5-flash';
+  if (first.status === 404 || first.status === 400) {
+    const retry = await callGeminiModel(fallbackModel, prompt, timeoutMs);
+    return retry.text;
+  }
+  return null;
 }
 
 /* ──────── Provider: Groq (Llama 3) ──────── */
 
 async function callGroq(prompt: string, timeoutMs: number): Promise<string | null> {
-  const apiKey = process.env.GROQ_API_KEY ?? '';
+  const apiKey = (process.env.GROQ_API_KEY ?? '').trim();
   const url = 'https://api.groq.com/openai/v1/chat/completions';
   const res = await fetch(url, {
     method: 'POST',
@@ -122,7 +179,7 @@ async function callGroq(prompt: string, timeoutMs: number): Promise<string | nul
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
+      model: (process.env.GROQ_MODEL ?? 'llama-3.3-70b-versatile').trim(),
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
       max_tokens: 4096,
@@ -145,7 +202,7 @@ async function callGroq(prompt: string, timeoutMs: number): Promise<string | nul
 /* ──────── Provider: OpenRouter (Free models) ──────── */
 
 async function callOpenRouter(prompt: string, timeoutMs: number): Promise<string | null> {
-  const apiKey = process.env.OPENROUTER_API_KEY ?? '';
+  const apiKey = (process.env.OPENROUTER_API_KEY ?? '').trim();
   const url = 'https://openrouter.ai/api/v1/chat/completions';
   const res = await fetch(url, {
     method: 'POST',
@@ -154,7 +211,7 @@ async function callOpenRouter(prompt: string, timeoutMs: number): Promise<string
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: 'google/gemma-4-31b-it:free',
+      model: (process.env.OPENROUTER_MODEL ?? 'google/gemma-4-31b-it:free').trim(),
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
       max_tokens: 4096,
@@ -176,22 +233,16 @@ async function callOpenRouter(prompt: string, timeoutMs: number): Promise<string
 
 /* ──────── JSON Parser ──────── */
 
-/**
- * Parse JSON từ output AI – xử lý nhiều dạng markdown/code fence mà AI thường trả về.
- */
 function parseAiJson(raw: string): Record<string, unknown> | unknown[] | null {
   let cleaned = raw.trim();
 
-  // Strip markdown code fences: ```json ... ``` or ``` ... ```
   const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenceMatch) cleaned = fenceMatch[1]!.trim();
 
-  // Try direct parse first
   try {
     return JSON.parse(cleaned) as Record<string, unknown> | unknown[];
   } catch { /* continue */ }
 
-  // Fallback: extract first JSON object {...} or array [...]
   const objMatch = cleaned.match(/(\{[\s\S]*\})/);
   if (objMatch) {
     try {

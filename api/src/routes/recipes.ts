@@ -72,7 +72,10 @@ recipesRouter.get('/:id', asyncHandler(async (req, res) => {
 }));
 
 recipesRouter.post('/:id/view', requireCsrf, asyncHandler(async (req, res) => {
-  const result = await recipeService.incrementRecipeViews(req.params.id, req.session.userId ?? null);
+  const result = await recipeService.incrementRecipeViews(req.params.id, req.session.userId ?? null, {
+    ip: String(req.ip || req.socket.remoteAddress || ''),
+    userAgent: String(req.headers['user-agent'] || ''),
+  });
   res.json({ ok: true, ...result });
 }));
 

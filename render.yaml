@@ -1,36 +1,40 @@
 # Render Blueprint Spec
-# Deploy Backend API & Managed PostgreSQL on Render
-# Documentation: https://render.com/docs/blueprint-spec
+# Deploy Backend API on Render (connected to Neon PostgreSQL Cloud)
+# Production Frontend: https://cooking-lemon.vercel.app
+# Production Backend:  https://cooking-api-uyfj.onrender.com
 
 services:
   - type: web
-    name: cookapp-api
+    name: cooking-api
     runtime: node
     rootDir: api
     plan: free
-    region: singapore # hoặc oregon / frankfurt
+    region: singapore
     buildCommand: npm install && npm run build && npm run db:setup -- --no-create-db
     startCommand: npm start
-    healthCheckPath: /api/auth/csrf
+    healthCheckPath: /api/healthz
     envVars:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        fromDatabase:
-          name: cookapp-postgres
-          property: connectionString
+        sync: false # Neon PostgreSQL connection string (sslmode=require)
       - key: SESSION_SECRET
         generateValue: true
       - key: CORS_ORIGIN
-        sync: false # Cần điền URL domain Vercel sau khi deploy FE (vd: https://cookapp.vercel.app)
+        value: https://cooking-lemon.vercel.app
       - key: MAIL_BRAND
         value: KitchenCook & CookingBoy
+      - key: RECAPTCHA_SECRET_KEY
+        sync: false
       - key: RECAPTCHA_MIN_SCORE
         value: "0.5"
-
-databases:
-  - name: cookapp-postgres
-    databaseName: cookingdb
-    user: cooking
-    plan: free
-    region: singapore
+      - key: MOMO_REDIRECT_URL
+        value: https://cooking-api-uyfj.onrender.com/payment/momo/callback
+      - key: MOMO_IPN_URL
+        value: https://cooking-api-uyfj.onrender.com/api/v1/payment/momo/ipn
+      - key: GHN_VERIFY_SSL
+        value: "true"
+      - key: GHN_MAX_COD_AMOUNT
+        value: "50000000"
+      - key: SMTP_REJECT_UNAUTHORIZED
+        value: "true"

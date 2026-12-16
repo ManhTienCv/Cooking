@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ChefHat, Home, ShoppingBag, Search, Package, User, LogOut, Sun, Moon, Loader2, X, ArrowRight, TrendingUp } from 'lucide-react';
+import { ChefHat, Home, ShoppingBag, Search, Package, User, LogOut, Sun, Moon, Loader2, X, ArrowRight, TrendingUp, Menu } from 'lucide-react';
 import { useCart } from '../../contexts/CartContext';
 import { useTheme } from '../../hooks/useTheme';
 import { apiJson, apiFetch, resetCsrfCache } from '../../lib/api';
@@ -37,7 +37,12 @@ export default function KitchenCookNavbar() {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [me, setMe] = useState<MeState>({ authenticated: false });
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname, location.search]);
 
   // Tự động đóng menu profile khi bấm ra ngoài hoặc nhấn ESC
   useEffect(() => {
@@ -167,25 +172,25 @@ export default function KitchenCookNavbar() {
   return (
     <>
       <header className="w-full bg-[#FAF7F2] dark:bg-slate-900 border-b border-stone-200/80 dark:border-slate-800 sticky top-0 z-40 shadow-xs transition-colors duration-300 font-vietnam">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-4.5">
-          <div className="flex items-center justify-between gap-4 sm:gap-6 flex-wrap lg:flex-nowrap">
-            {/* Nhóm Trái: Logo + Cụm Điều Hướng Dạng Viên Thuốc (Pill) chuẩn theo ảnh mẫu */}
-            <div className="flex items-center gap-4 sm:gap-6 shrink-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-4.5">
+          <div className="flex items-center justify-between gap-2 sm:gap-4 lg:gap-6 flex-wrap lg:flex-nowrap">
+            {/* Nhóm Trái: Logo + Cụm Điều Hướng Dạng Viên Thuốc (Desktop) */}
+            <div className="flex items-center gap-3 sm:gap-5 min-w-0 shrink">
               {/* Logo Thương hiệu KitchenCook */}
-              <Link to="/shop" className="flex items-center gap-3 group shrink-0">
-                <div className="w-11 h-11 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-                  <ChefHat className="w-6.5 h-6.5" />
+              <Link to="/shop" className="flex items-center gap-2 sm:gap-3 group shrink-0">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                  <ChefHat className="w-5 h-5 sm:w-6.5 sm:h-6.5" />
                 </div>
-                <span className="font-vietnam font-black text-2xl tracking-tight text-slate-900 dark:text-white leading-tight">
+                <span className="font-vietnam font-black text-lg sm:text-2xl tracking-tight text-slate-900 dark:text-white leading-tight whitespace-nowrap">
                   Kitchen<span className="text-stone-500 dark:text-stone-400">Cook</span>
                 </span>
               </Link>
 
-              {/* Cụm Điều hướng Dạng Viên Thuốc (Pill Navigation) */}
-              <div className="flex items-center gap-2 shrink-0">
+              {/* Cụm Điều hướng Dạng Viên Thuốc (ẩn dưới md để nhường chỗ hamburger mobile) */}
+              <nav className="hidden md:flex items-center gap-2 shrink-0" aria-label="Điều hướng KitchenCook">
                 <Link
                   to="/shop"
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-bold transition-all ${
+                  className={`flex items-center gap-2 px-4 lg:px-5 py-2.5 rounded-full text-sm font-bold transition-all ${
                     isHomeActive
                       ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-md'
                       : 'bg-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-stone-200/50 dark:hover:bg-white/10'
@@ -197,7 +202,7 @@ export default function KitchenCookNavbar() {
                 </Link>
                 <Link
                   to="/shop/products"
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-bold transition-all ${
+                  className={`flex items-center gap-2 px-4 lg:px-5 py-2.5 rounded-full text-sm font-bold transition-all ${
                     isProductsActive
                       ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-md'
                       : 'bg-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-stone-200/50 dark:hover:bg-white/10'
@@ -207,11 +212,11 @@ export default function KitchenCookNavbar() {
                   <ShoppingBag className="w-4 h-4" />
                   <span>Sản phẩm</span>
                 </Link>
-              </div>
+              </nav>
             </div>
 
             {/* Giữa: Thanh Tìm Kiếm Dạng Viên Thuốc */}
-            <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md lg:max-w-lg min-w-[200px] order-last lg:order-none w-full lg:w-auto">
+            <form onSubmit={handleSearchSubmit} className="w-full min-w-0 order-last lg:order-none lg:flex-1 lg:max-w-lg">
               <div className="relative" ref={searchContainerRef}>
                 <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-slate-400" />
                 <input
@@ -327,27 +332,29 @@ export default function KitchenCookNavbar() {
               </div>
             </form>
 
-            {/* Phải: Cụm Tiện Ích (Theme, Cart Tròn với Badge, Orders, Auth) */}
-            <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+            {/* Phải: Cụm Tiện Ích (Theme, Cart Tròn với Badge, Orders, Auth, Hamburger Mobile) */}
+            <div className="flex items-center gap-1.5 sm:gap-3 lg:gap-4 shrink-0">
               {/* Theme Toggle */}
               <button
                 type="button"
                 onClick={toggleTheme}
-                className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors shadow-xs cursor-pointer"
+                className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors shadow-xs cursor-pointer"
                 title={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+                aria-label={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
               >
-                {isDark ? <Sun className="w-4.5 h-4.5 text-amber-400" /> : <Moon className="w-4.5 h-4.5" />}
+                {isDark ? <Sun className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-amber-400" /> : <Moon className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
               </button>
 
-              {/* Nút Giỏ Hàng Tròn Chuẩn Theo Ảnh Mẫu (Shopping Bag with Top-Right Badge) */}
+              {/* Nút Giỏ Hàng Tròn */}
               <Link
                 to="/cart"
-                className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:border-slate-400 flex items-center justify-center relative transition-all shadow-xs"
+                className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:border-slate-400 flex items-center justify-center relative transition-all shadow-xs"
                 title="Giỏ hàng KitchenCook"
+                aria-label="Giỏ hàng KitchenCook"
               >
-                <ShoppingBag className="w-5 h-5" />
+                <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
                 <span
-                  className={`absolute -top-1 -right-1 min-w-[20px] h-[20px] rounded-full text-[11px] font-bold flex items-center justify-center px-1 shadow-sm ${
+                  className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] sm:min-w-[20px] sm:h-[20px] rounded-full text-[10px] sm:text-[11px] font-bold flex items-center justify-center px-1 shadow-sm ${
                     cartCount > 0
                       ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
                       : 'bg-stone-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
@@ -377,7 +384,7 @@ export default function KitchenCookNavbar() {
                   <button
                     type="button"
                     onClick={() => setShowUserMenu(!showUserMenu)}
-                    className={`flex items-center gap-2.5 p-1.5 pl-2.5 pr-3.5 rounded-full border transition-colors shadow-xs cursor-pointer ${
+                    className={`flex items-center gap-2 p-1 sm:p-1.5 lg:pl-2.5 lg:pr-3.5 rounded-full border transition-colors shadow-xs cursor-pointer ${
                       isAccountActive
                         ? 'border-slate-900 bg-stone-100 dark:bg-slate-800'
                         : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-400'
@@ -437,14 +444,74 @@ export default function KitchenCookNavbar() {
                 <button
                   type="button"
                   onClick={() => setIsAuthOpen(true)}
-                  className="px-6 py-2.5 sm:py-3 rounded-full bg-slate-900 hover:bg-black dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-sm font-bold flex items-center gap-2 shadow-md transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0"
+                  className="px-3 sm:px-5 py-2 sm:py-2.5 rounded-full bg-slate-900 hover:bg-black dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 shadow-md transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
                 >
-                  <User className="w-4.5 h-4.5" />
-                  <span>Đăng Nhập</span>
+                  <User className="w-3.5 h-3.5 sm:w-4.5 sm:h-4.5" />
+                  <span>Đăng nhập</span>
                 </button>
               )}
+
+              {/* Nút Hamburger Menu cho Mobile (< md) */}
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                className="md:hidden w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shadow-xs cursor-pointer"
+                aria-label={mobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'}
+                aria-expanded={mobileMenuOpen}
+              >
+                {mobileMenuOpen ? <X className="w-4.5 h-4.5" /> : <Menu className="w-4.5 h-4.5" />}
+              </button>
             </div>
           </div>
+
+          {/* Menu Mobile (< md) */}
+          {mobileMenuOpen && (
+            <nav
+              aria-label="Menu di động KitchenCook"
+              className="md:hidden mt-3 pt-3 border-t border-stone-200/80 dark:border-slate-800 grid grid-cols-2 gap-2"
+            >
+              <Link
+                to="/shop"
+                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                  isHomeActive
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Home className="w-4 h-4" />
+                <span>Trang chủ</span>
+              </Link>
+              <Link
+                to="/shop/products"
+                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                  isProductsActive
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>Sản phẩm</span>
+              </Link>
+              <Link
+                to="/orders"
+                className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                  isOrdersActive
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Package className="w-4 h-4" />
+                <span>Đơn hàng</span>
+              </Link>
+              <Link
+                to="/"
+                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-bold bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              >
+                <ChefHat className="w-4 h-4" />
+                <span>CookingBoy</span>
+              </Link>
+            </nav>
+          )}
         </div>
       </header>
 

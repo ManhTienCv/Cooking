@@ -103,22 +103,22 @@ marketplaceRouter.get('/cart', asyncHandler(async (req, res) => {
   res.json({ success: true, ...result });
 }));
 
-marketplaceRouter.post('/cart', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/cart', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.addToCart(req.session.userId!, req.body);
   res.json(result);
 }));
 
-marketplaceRouter.put('/cart/:id', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.put('/cart/:id', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.updateCartItem(req.session.userId!, req.params.id, req.body);
   res.json(result);
 }));
 
-marketplaceRouter.delete('/cart/:id', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.delete('/cart/:id', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.removeCartItem(req.session.userId!, req.params.id);
   res.json(result);
 }));
 
-marketplaceRouter.delete('/cart', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.delete('/cart', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.clearCart(req.session.userId!);
   res.json(result);
 }));
@@ -127,7 +127,7 @@ marketplaceRouter.delete('/cart', requireAuth, asyncHandler(async (req, res) => 
  * Auth Required: Orders
  * ================================================================ */
 
-marketplaceRouter.post('/orders', requireAuth, orderCreateRateLimit, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/orders', requireAuth, requireCsrf, orderCreateRateLimit, asyncHandler(async (req, res) => {
   const result = await marketplaceService.createOrder(req.session.userId!, req.body);
   res.json({ success: true, ...result });
 }));
@@ -167,7 +167,7 @@ marketplaceRouter.get('/orders/:id/transit-logs', requireAuth, asyncHandler(asyn
   res.json({ success: true, ...result });
 }));
 
-marketplaceRouter.put('/orders/:id/complete', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.put('/orders/:id/complete', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.buyerCompleteOrder(req.session.userId!, req.params.id);
   res.json({ success: true, ...result });
 }));
@@ -181,7 +181,7 @@ marketplaceRouter.get('/orders/:id/reviews', requireAuth, asyncHandler(async (re
  * Auth Required: Reviews
  * ================================================================ */
 
-marketplaceRouter.post('/reviews', requireAuth, reviewCreateRateLimit, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/reviews', requireAuth, requireCsrf, reviewCreateRateLimit, asyncHandler(async (req, res) => {
   const result = await marketplaceService.createReview(req.session.userId!, req.body);
   res.json(result);
 }));
@@ -200,18 +200,109 @@ marketplaceRouter.get('/wishlist/:productId', requireAuth, asyncHandler(async (r
   res.json({ success: true, ...result });
 }));
 
-marketplaceRouter.post('/wishlist/:productId', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/wishlist/:productId', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await marketplaceService.toggleWishlist(req.session.userId!, req.params.productId);
   res.json({ success: true, ...result });
 }));
 
 
 /* ================================================================
- * MoMo Sandbox Payment Gateway
+ * MoMo Payment Gateway
  * ================================================================ */
 
+function getMoMoClientBaseUrl(): string {
+  return (env.frontendUrl || env.corsOrigins[0] || 'http://localhost:5173').replace(/\/+$/, '');
+}
+
+async function processVerifiedMoMoPayment(params: {
+  gatewayOrderId: string;
+  resultCode: number;
+  amount: number;
+  transId?: string;
+  requestId?: string;
+  message?: string;
+  rawPayload: Record<string, unknown>;
+  source: 'callback' | 'ipn';
+}): Promise<{ orderId: number; paid: boolean }> {
+  const numOrderId = momoService.extractOrderIdFromGatewayOrderId(params.gatewayOrderId);
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // Ghi nhận kết quả giao dịch (đã lọc secret trước khi lưu JSONB)
+    await momoService.updatePaymentTransaction(
+      {
+        orderId: numOrderId,
+        gatewayOrderId: params.gatewayOrderId,
+        transId: params.transId,
+        resultCode: params.resultCode,
+        message: params.message || '',
+        responsePayload: params.rawPayload,
+      },
+      client
+    );
+
+    let paid = false;
+    if (params.resultCode === 0 && numOrderId > 0) {
+      const orderRes = await client.query<{
+        id: number;
+        total_amount: number;
+        status: string;
+        payment_status: string | null;
+      }>(
+        'SELECT id, total_amount, status, payment_status FROM orders WHERE id = $1 FOR UPDATE',
+        [numOrderId]
+      );
+      const order = orderRes.rows[0];
+      if (order) {
+        if (order.payment_status === 'paid') {
+          // Idempotent: đơn đã được đánh dấu thanh toán trước đó (từ IPN hoặc Callback)
+          paid = true;
+        } else if (order.status === 'cancelled' || order.status === 'refund_pending') {
+          console.warn(
+            `[MoMo ${params.source}] Nhận thanh toán cho đơn #${numOrderId} đang ở trạng thái ${order.status}; bỏ qua cập nhật tự động để đối soát thủ công.`
+          );
+        } else {
+          const expectedTotal = Number(order.total_amount);
+          const paidAmount = Number(params.amount) || 0;
+          if (paidAmount >= expectedTotal) {
+            const upd = await client.query(
+              `UPDATE orders
+               SET payment_status = 'paid',
+                   paid_amount = $1,
+                   paid_via = 'momo',
+                   status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END,
+                   momo_trans_id = $2,
+                   momo_request_id = $3,
+                   updated_at = NOW()
+               WHERE id = $4
+                 AND COALESCE(payment_status, '') <> 'paid'
+                 AND status NOT IN ('cancelled', 'refund_pending')`,
+              [paidAmount, params.transId || '', params.requestId || '', numOrderId]
+            );
+            paid = (upd.rowCount ?? 0) > 0;
+          } else {
+            console.warn(
+              `[MoMo ${params.source}] Số tiền thanh toán (${paidAmount}) nhỏ hơn tổng đơn hàng (${expectedTotal}) cho đơn #${numOrderId}!`
+            );
+          }
+        }
+      }
+    }
+
+    await client.query('COMMIT');
+    return { orderId: numOrderId, paid };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 // POST /api/marketplace/orders/:id/momo — Tạo liên kết thanh toán MoMo
-marketplaceRouter.post('/orders/:id/momo', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/orders/:id/momo', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const orderId = Number(req.params.id);
   const userId = req.session.userId!;
 
@@ -226,14 +317,20 @@ marketplaceRouter.post('/orders/:id/momo', requireAuth, asyncHandler(async (req,
   if (order.payment_status === 'paid') {
     return res.json({ success: true, message: 'Đơn hàng đã được thanh toán.', paid: true });
   }
+  if (order.status === 'cancelled' || order.status === 'refund_pending') {
+    throw httpError(400, 'Không thể thanh toán đơn hàng đã bị hủy hoặc đang hoàn tiền.');
+  }
 
   const result = await momoService.createPaymentUrl({
     orderId: order.id,
     amount: Number(order.total_amount),
-    orderInfo: `Thanh toan don hang #${order.id} tai Cooking Web`,
+    orderInfo: `Thanh toan don hang #${order.order_code || order.id} tai KitchenCook`,
   });
 
-  await pool.query('UPDATE orders SET momo_request_id = $1 WHERE id = $2', [result.requestId, order.id]);
+  await pool.query('UPDATE orders SET momo_request_id = $1, updated_at = NOW() WHERE id = $2', [
+    result.requestId,
+    order.id,
+  ]);
 
   res.json({
     success: true,
@@ -246,7 +343,7 @@ marketplaceRouter.post('/orders/:id/momo', requireAuth, asyncHandler(async (req,
 }));
 
 // POST /api/marketplace/orders/:id/momo-repay — Thanh toán lại đơn hàng MoMo
-marketplaceRouter.post('/orders/:id/momo-repay', requireAuth, asyncHandler(async (req, res) => {
+marketplaceRouter.post('/orders/:id/momo-repay', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const orderId = Number(req.params.id);
   const userId = req.session.userId!;
 
@@ -261,17 +358,20 @@ marketplaceRouter.post('/orders/:id/momo-repay', requireAuth, asyncHandler(async
   if (order.payment_status === 'paid') {
     return res.json({ success: true, message: 'Đơn hàng đã được thanh toán trước đó.', paid: true });
   }
-  if (order.status === 'cancelled') {
-    throw httpError(400, 'Không thể thanh toán đơn hàng đã bị hủy.');
+  if (order.status === 'cancelled' || order.status === 'refund_pending') {
+    throw httpError(400, 'Không thể thanh toán đơn hàng đã bị hủy hoặc đang hoàn tiền.');
   }
 
   const result = await momoService.createPaymentUrl({
     orderId: order.id,
     amount: Number(order.total_amount),
-    orderInfo: `Thanh toan lai don hang #${order.order_code || order.id} tai Cooking Web`,
+    orderInfo: `Thanh toan lai don hang #${order.order_code || order.id} tai KitchenCook`,
   });
 
-  await pool.query('UPDATE orders SET momo_request_id = $1 WHERE id = $2', [result.requestId, order.id]);
+  await pool.query('UPDATE orders SET momo_request_id = $1, updated_at = NOW() WHERE id = $2', [
+    result.requestId,
+    order.id,
+  ]);
 
   res.json({
     success: true,
@@ -285,54 +385,45 @@ marketplaceRouter.post('/orders/:id/momo-repay', requireAuth, asyncHandler(async
 
 // GET /api/marketplace/payment/momo/callback & /payment/momo/callback — Xử lý kết quả khi khách thanh toán xong quay về
 export async function handleMoMoCallbackHandler(req: any, res: any) {
+  const clientBase = getMoMoClientBaseUrl();
   try {
-    const isValid = momoService.verifyIpnSignature(req.query);
-    const { orderId, resultCode, amount, transId, requestId, message } = req.query;
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const isValid = momoService.verifyIpnSignature(query);
+    if (!isValid) {
+      // BẮT BUỘC chặn trước khi ghi bất kỳ dữ liệu nào vào DB khi chữ ký không hợp lệ
+      console.warn('[MoMo Callback] Từ chối callback có chữ ký không hợp lệ.');
+      const errMsg = encodeURIComponent('Chữ ký xác thực từ cổng thanh toán không hợp lệ.');
+      return res.redirect(`${clientBase}/orders?payment=momo&status=failed&message=${errMsg}`);
+    }
 
-    console.info(`[MoMo Callback] Đơn hàng ${orderId}, ResultCode: ${resultCode}, TransId: ${transId}`);
+    const gatewayOrderId = String(query.orderId ?? '');
+    const resultCode = Number(query.resultCode);
+    const amount = Number(query.amount) || 0;
+    const transId = query.transId ? String(query.transId) : undefined;
+    const requestId = query.requestId ? String(query.requestId) : undefined;
+    const message = String(query.message ?? '');
 
-    const numOrderId = Number(String(orderId).replace(/\D/g, ''));
+    console.info(`[MoMo Callback] GatewayOrderId=${gatewayOrderId}, ResultCode=${resultCode}, TransId=${transId ?? '-'}`);
 
-    // Ghi nhận / Cập nhật kết quả giao dịch vào payment_transactions
-    await momoService.updatePaymentTransaction({
-      orderId: numOrderId,
-      gatewayOrderId: String(orderId),
-      transId: transId ? String(transId) : undefined,
-      resultCode: Number(resultCode),
-      message: String(message || ''),
-      responsePayload: req.query,
+    const { orderId, paid } = await processVerifiedMoMoPayment({
+      gatewayOrderId,
+      resultCode,
+      amount,
+      transId,
+      requestId,
+      message,
+      rawPayload: query,
+      source: 'callback',
     });
 
-    const clientBase = (env.corsOrigins[0] || 'http://localhost:5173').replace(/\/+$/, '');
-
-    if (isValid && String(resultCode) === '0' && numOrderId > 0) {
-      const orderRes = await pool.query<{ total_amount: number }>('SELECT total_amount FROM orders WHERE id = $1', [numOrderId]);
-      if (orderRes.rows.length > 0) {
-        const expectedTotal = Number(orderRes.rows[0].total_amount);
-        const paidAmount = Number(amount) || 0;
-        if (paidAmount >= expectedTotal) {
-          await pool.query(
-            `UPDATE orders 
-             SET payment_status = 'paid',
-                 paid_amount = $1,
-                 paid_via = 'momo',
-                 status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END,
-                 momo_trans_id = $2,
-                 momo_request_id = $3,
-                 updated_at = NOW()
-             WHERE id = $4`,
-            [paidAmount, String(transId), String(requestId), numOrderId]
-          );
-        }
-      }
-      return res.redirect(`${clientBase}/order-success?id=${numOrderId}&payment=momo&status=success`);
-    } else {
-      const errMsg = encodeURIComponent(String(message || 'Giao dịch MoMo không thành công hoặc đã bị hủy'));
-      return res.redirect(`${clientBase}/orders?payment=momo&status=failed&orderId=${numOrderId}&message=${errMsg}`);
+    if (resultCode === 0 && paid && orderId > 0) {
+      return res.redirect(`${clientBase}/order-success?id=${orderId}&payment=momo&status=success`);
     }
+
+    const errMsg = encodeURIComponent(message || 'Giao dịch MoMo không thành công hoặc đã bị hủy');
+    return res.redirect(`${clientBase}/orders?payment=momo&status=failed&orderId=${orderId}&message=${errMsg}`);
   } catch (err) {
     console.error('[MoMo Callback] Lỗi xử lý callback:', err);
-    const clientBase = (env.corsOrigins[0] || 'http://localhost:5173').replace(/\/+$/, '');
     return res.redirect(`${clientBase}/orders?payment=momo&status=error`);
   }
 }
@@ -342,50 +433,33 @@ marketplaceRouter.get('/payment/momo/callback', handleMoMoCallbackHandler);
 // POST /api/marketplace/payment/momo/ipn — Webhook IPN xử lý kết quả MoMo
 export async function handleMoMoIpnHandler(req: any, res: any) {
   try {
-    const isValid = momoService.verifyIpnSignature(req.body);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const isValid = momoService.verifyIpnSignature(body);
     if (!isValid) {
-      console.warn('[MoMo IPN] Chữ ký không hợp lệ:', req.body);
+      console.warn('[MoMo IPN] Chữ ký không hợp lệ; từ chối không ghi DB.');
       return res.status(400).json({ message: 'Invalid signature' });
     }
 
-    const { orderId, resultCode, amount, transId, requestId, message } = req.body;
-    console.info(`[MoMo IPN] Đơn hàng ${orderId}, ResultCode: ${resultCode}, TransId: ${transId}`);
+    const gatewayOrderId = String(body.orderId ?? '');
+    const resultCode = Number(body.resultCode);
+    const amount = Number(body.amount) || 0;
+    const transId = body.transId ? String(body.transId) : undefined;
+    const requestId = body.requestId ? String(body.requestId) : undefined;
+    const message = String(body.message ?? '');
 
-    const numOrderId = Number(String(orderId).replace(/\D/g, ''));
+    console.info(`[MoMo IPN] GatewayOrderId=${gatewayOrderId}, ResultCode=${resultCode}, TransId=${transId ?? '-'}`);
 
-    // Cập nhật kết quả vào payment_transactions
-    await momoService.updatePaymentTransaction({
-      orderId: numOrderId,
-      gatewayOrderId: String(orderId),
-      transId: transId ? String(transId) : undefined,
-      resultCode: Number(resultCode),
-      message: String(message || ''),
-      responsePayload: req.body,
+    await processVerifiedMoMoPayment({
+      gatewayOrderId,
+      resultCode,
+      amount,
+      transId,
+      requestId,
+      message,
+      rawPayload: body,
+      source: 'ipn',
     });
 
-    if (String(resultCode) === '0' && numOrderId > 0) {
-      const orderRes = await pool.query<{ total_amount: number }>('SELECT total_amount FROM orders WHERE id = $1', [numOrderId]);
-      if (orderRes.rows.length > 0) {
-        const expectedTotal = Number(orderRes.rows[0].total_amount);
-        const paidAmount = Number(amount) || 0;
-        if (paidAmount >= expectedTotal) {
-          await pool.query(
-            `UPDATE orders 
-             SET payment_status = 'paid',
-                 paid_amount = $1,
-                 paid_via = 'momo',
-                 status = CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END,
-                 momo_trans_id = $2,
-                 momo_request_id = $3,
-                 updated_at = NOW()
-             WHERE id = $4`,
-            [paidAmount, String(transId), String(requestId), numOrderId]
-          );
-        } else {
-          console.warn(`[MoMo IPN] Số tiền thanh toán (${paidAmount}) nhỏ hơn tổng đơn hàng (${expectedTotal}) cho đơn #${orderId}!`);
-        }
-      }
-    }
     return res.status(204).send();
   } catch (err) {
     console.error('[MoMo IPN] Lỗi xử lý webhook:', err);
@@ -396,36 +470,122 @@ export async function handleMoMoIpnHandler(req: any, res: any) {
 marketplaceRouter.post('/payment/momo/ipn', handleMoMoIpnHandler);
 
 /* ================================================================
+ * Integration Status (non-secret boolean flags for Sandbox/Demo UI)
+ * ================================================================ */
+
+// GET /api/marketplace/integrations/status
+marketplaceRouter.get('/integrations/status', (_req, res) => {
+  res.json({
+    success: true,
+    momo: {
+      configured: momoService.isMoMoConfigured(),
+      sandbox: momoService.isMoMoSandbox(),
+    },
+    ghn: {
+      configured: ghnService.isGhnConfigured(),
+      sandbox: ghnService.isGhnSandbox(),
+    },
+  });
+});
+
+/* ================================================================
  * GHN Express Logistics API
  * ================================================================ */
 
 // GET /api/marketplace/shipping/ghn/provinces — Danh sách tỉnh thành
 marketplaceRouter.get('/shipping/ghn/provinces', asyncHandler(async (_req, res) => {
-  const provinces = await ghnService.getProvinces();
-  res.json({ success: true, data: provinces });
+  if (!ghnService.isGhnConfigured()) {
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Dịch vụ GHN Express chưa được cấu hình (thiếu GHN_API_TOKEN/GHN_SHOP_ID).',
+    });
+    return;
+  }
+  try {
+    const provinces = await ghnService.getProvinces();
+    res.json({ success: true, data: provinces, configured: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể tải danh sách tỉnh/thành từ GHN.';
+    console.warn('[ghn] getProvinces failed:', message);
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Không thể kết nối GHN Express. Bạn vẫn có thể nhập địa chỉ giao hàng trực tiếp.',
+    });
+  }
 }));
 
 // GET /api/marketplace/shipping/ghn/districts/:provinceId — Danh sách quận huyện
 marketplaceRouter.get('/shipping/ghn/districts/:provinceId', asyncHandler(async (req, res) => {
-  const districts = await ghnService.getDistricts(Number(req.params.provinceId));
-  res.json({ success: true, data: districts });
+  const provinceId = Number(req.params.provinceId);
+  if (!provinceId || provinceId <= 0) {
+    throw httpError(400, 'Mã tỉnh/thành không hợp lệ.');
+  }
+  if (!ghnService.isGhnConfigured()) {
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Dịch vụ GHN Express chưa được cấu hình.',
+    });
+    return;
+  }
+  try {
+    const districts = await ghnService.getDistricts(provinceId);
+    res.json({ success: true, data: districts, configured: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể tải danh sách quận/huyện từ GHN.';
+    console.warn('[ghn] getDistricts failed:', message);
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Không thể kết nối GHN Express. Bạn vẫn có thể nhập địa chỉ giao hàng trực tiếp.',
+    });
+  }
 }));
 
 // GET /api/marketplace/shipping/ghn/wards/:districtId — Danh sách phường xã
 marketplaceRouter.get('/shipping/ghn/wards/:districtId', asyncHandler(async (req, res) => {
-  const wards = await ghnService.getWards(Number(req.params.districtId));
-  res.json({ success: true, data: wards });
+  const districtId = Number(req.params.districtId);
+  if (!districtId || districtId <= 0) {
+    throw httpError(400, 'Mã quận/huyện không hợp lệ.');
+  }
+  if (!ghnService.isGhnConfigured()) {
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Dịch vụ GHN Express chưa được cấu hình.',
+    });
+    return;
+  }
+  try {
+    const wards = await ghnService.getWards(districtId);
+    res.json({ success: true, data: wards, configured: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể tải danh sách phường/xã từ GHN.';
+    console.warn('[ghn] getWards failed:', message);
+    res.json({
+      success: true,
+      data: [],
+      configured: false,
+      warning: 'Không thể kết nối GHN Express. Bạn vẫn có thể nhập địa chỉ giao hàng trực tiếp.',
+    });
+  }
 }));
 
-// POST /api/marketplace/shipping/ghn/fee — Tính phí vận chuyển GHN
-marketplaceRouter.post('/shipping/ghn/fee', asyncHandler(async (req, res) => {
-  const { to_district_id, to_ward_code, weight, insurance_value } = req.body;
-  if (!to_district_id || !to_ward_code) {
-    throw httpError(400, 'Thiếu thông tin quận/huyện hoặc phường/xã để tính cước GHN.');
-  }
-  const fee = await ghnService.calculateShippingFee({
-    toDistrictId: Number(to_district_id),
-    toWardCode: String(to_ward_code),
+// POST /api/marketplace/shipping/ghn/fee — Tính phí vận chuyển GHN (tự fallback phí nội bộ khi GHN lỗi/chưa cấu hình)
+marketplaceRouter.post('/shipping/ghn/fee', requireCsrf, asyncHandler(async (req, res) => {
+  const { to_district_id, to_ward_code, weight, insurance_value, delivery_type, order_subtotal } = req.body ?? {};
+  const fee = await ghnService.calculateShippingFeeWithFallback({
+    deliveryType: delivery_type ? String(delivery_type) : 'standard',
+    orderSubtotal: Number(order_subtotal ?? insurance_value) || 0,
+    toDistrictId: to_district_id ? Number(to_district_id) : undefined,
+    toWardCode: to_ward_code ? String(to_ward_code) : undefined,
     weight: Number(weight) || 500,
     insuranceValue: Number(insurance_value) || 0,
   });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
-import { apiJson } from '../../lib/api';
+import { apiJson, clearAdminToken } from '../../lib/api';
 import AdminSidebar from './components/AdminSidebar';
 import AdminHeader from './components/AdminHeader';
 import { NotificationProvider } from '../../contexts/NotificationContext';
@@ -9,23 +9,21 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({ pending: 0 });
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   useEffect(() => {
     const checkAuth = async () => {
-      const isDemoAdmin = localStorage.getItem('demo_admin_logged_in') === 'true';
       try {
         const me = await apiJson<{ authenticated: boolean }>('/api/admin/me');
         if (!me.authenticated) {
-          localStorage.removeItem('demo_admin_logged_in');
-          localStorage.removeItem('admin_token');
-          navigate('/admin/login');
+          clearAdminToken();
+          navigate('/admin/login', { replace: true });
           return;
         }
       } catch {
-        if (!isDemoAdmin) {
-          navigate('/admin/login');
-          return;
-        }
+        clearAdminToken();
+        navigate('/admin/login', { replace: true });
+        return;
       }
 
       // Tải số liệu thống kê phụ trợ (nếu lỗi mạng cũng không được văng phiên đăng nhập admin)
@@ -66,29 +64,23 @@ export default function AdminLayout() {
 
   return (
     <NotificationProvider role="admin">
-      <div 
-        className="w-screen h-screen overflow-hidden bg-slate-50 dark:bg-slate-900 notranslate"
+      <div
+        className="w-full h-screen overflow-hidden bg-slate-50 text-slate-900 flex dark:bg-slate-900 dark:text-slate-100 transition-colors duration-300 notranslate"
         translate="no"
         data-gramm="false"
         data-enable-grammarly="false"
       >
-        <div 
-          className="bg-slate-50 text-slate-900 flex overflow-hidden dark:bg-slate-900 dark:text-slate-100 transition-colors duration-300 notranslate"
-          translate="no"
-          style={{
-            zoom: 0.9,
-            width: 'calc(100vw / 0.9)',
-            height: 'calc(100vh / 0.9)',
-          }}
-        >
-          <AdminSidebar pendingCount={stats.pending} />
-          <main className="flex-1 flex flex-col overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-slate-900 transition-colors duration-300">
-            <div className="p-10 flex-1">
-              <AdminHeader />
-              <Outlet />
-            </div>
-          </main>
-        </div>
+        <AdminSidebar
+          pendingCount={stats.pending}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+        />
+        <main className="flex-1 min-w-0 flex flex-col overflow-y-auto overflow-x-hidden custom-scrollbar bg-slate-50 dark:bg-slate-900 transition-colors duration-300">
+          <div className="p-4 sm:p-6 lg:p-8 flex-1 min-w-0">
+            <AdminHeader onOpenMobileMenu={() => setMobileSidebarOpen(true)} />
+            <Outlet />
+          </div>
+        </main>
       </div>
     </NotificationProvider>
   );

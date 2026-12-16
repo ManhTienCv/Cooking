@@ -1,126 +1,82 @@
-# Hướng Dẫn Triển Khai Production (Render & Vercel)
+# Hướng Dẫn Triển Khai Production (Vercel + Render + Neon PostgreSQL)
 
-Tài liệu này hướng dẫn chi tiết từng bước để triển khai hệ thống **CookingBoy & KitchenCook** lên môi trường thực tế (Production):
-- **Backend API & PostgreSQL Database**: Chạy trên **Render.com**
-- **Frontend Web Application**: Chạy trên **Vercel.com**
+Tài liệu này mô tả cấu hình triển khai thực tế của hệ thống **CookingBoy & KitchenCook** (mô hình D2C Direct Store):
+- **Frontend Web Application (React 19 + Vite 8)**: `https://cooking-lemon.vercel.app` (Vercel)
+- **Backend API (Express 5 + TypeScript)**: `https://cooking-api-uyfj.onrender.com` (Render)
+- **PostgreSQL 16 Database**: **Neon.tech** (Serverless PostgreSQL, không tự xóa sau 30 ngày)
 
 ---
 
-## BƯỚC 1: TẠO DATABASE POSTGRESQL MỚI TRÊN RENDER
+## BƯỚC 1: KHỞI TẠO DATABASE POSTGRESQL TRÊN NEON
 
-1. Đăng nhập vào [Render.com Dashboard](https://dashboard.render.com).
-2. Bấm nút **New +** ở góc trên cùng bên phải -> chọn **PostgreSQL**.
-3. Điền các thông tin:
-   - **Name**: `cookapp-postgres` (hoặc tên tùy thích)
-   - **Database**: `cookingdb`
-   - **User**: `cooking`
-   - **Region**: `Singapore` (hoặc khu vực gần bạn nhất)
-   - **PostgreSQL Version**: `16` (mặc định)
-   - **Instance Type**: Chọn gói **Free**
-4. Bấm **Create Database**.
-5. Chờ Render tạo xong (khoảng 1-2 phút).
-6. Khi Database đã ở trạng thái **Available**:
-   - Tìm đến mục **Connections**.
-   - Copy giá trị **Internal Database URL** (nếu Backend deploy cùng tài khoản trên Render) hoặc **External Database URL**.
-   - URL sẽ có dạng:  
-     `postgresql://cooking:password@dpg-xxxxxx.singapore-postgres.render.com/cookingdb`
+1. Đăng nhập [Neon Console](https://console.neon.tech) và tạo Project (PostgreSQL 16).
+2. Lấy chuỗi kết nối **Connection String** (có `?sslmode=require`), dạng:
+   `postgresql://<user>:<password>@<host>.neon.tech/<database>?sslmode=require`
+3. Xác nhận đúng tên database (ví dụ `CookingWeb`) trước khi dán vào `DATABASE_URL` trên Render.
 
 ---
 
 ## BƯỚC 2: DEPLOY BACKEND API LÊN RENDER
 
-1. Trên Render Dashboard, bấm **New +** -> chọn **Web Service**.
-2. Kết nối với Git Repository của bạn (GitHub/GitLab).
-3. Điền các thông số cấu hình:
-   - **Name**: `cookapp-api`
-   - **Region**: `Singapore` (chọn cùng Region với Database đã tạo ở Bước 1)
-   - **Branch**: `main`
+1. Trên [Render Dashboard](https://dashboard.render.com), tạo **Web Service** trỏ tới repo Git:
    - **Root Directory**: `api`
    - **Runtime**: `Node`
-   - **Build Command**:  
+   - **Build Command**:
      ```bash
      npm install && npm run build && npm run db:setup -- --no-create-db
      ```
-     > *Lệnh này sẽ tự động build code TypeScript và chạy toàn bộ các migration để tạo bảng, tạo trigger và nạp sẵn dữ liệu mẫu (sản phẩm đồ bếp, công thức, tài khoản admin/seller/buyer) vào Database mới.*
-   - **Start Command**:  
+   - **Start Command**:
      ```bash
      npm start
      ```
-   - **Plan**: Chọn gói **Free**
-4. Kéo xuống mục **Environment Variables** và bấm **Add Environment Variable** để thêm các biến sau:
+   - **Health Check Path**: `/api/healthz`
+2. Thiết lập **Environment Variables** trên Render:
 
 | Tên Biến (Key) | Giá Trị (Value) | Ghi Chú |
 | :--- | :--- | :--- |
 | `NODE_ENV` | `production` | Bắt buộc |
-| `DATABASE_URL` | *(Dán Internal Database URL từ Bước 1)* | Chuỗi kết nối Postgres của Render |
-| `SESSION_SECRET` | *(Bấm Generate hoặc nhập chuỗi ngẫu nhiên dài)* | Bảo mật cookie phiên đăng nhập |
-| `CORS_ORIGIN` | `https://your-app.vercel.app` *(sẽ cập nhật sau khi có domain Vercel)* | Tạm thời có thể để domain Vercel hoặc tạm thời test |
-| `MAIL_BRAND` | `KitchenCook & CookingBoy` | Thương hiệu hiển thị |
-| `RECAPTCHA_MIN_SCORE` | `0.5` | Ngưỡng bảo mật chống bot |
+| `DATABASE_URL` | *(Neon Connection String)* | Bắt buộc (`sslmode=require`) |
+| `SESSION_SECRET` | *(Chuỗi ngẫu nhiên >= 32 ký tự)* | Bắt buộc |
+| `CORS_ORIGIN` | `https://cooking-lemon.vercel.app` | Bắt buộc — không dùng wildcard |
+| `ADMIN_EMAIL` | *(Email quản trị riêng)* | Chỉ tạo khi chưa tồn tại, không ghi đè pass cũ |
+| `ADMIN_PASSWORD` | *(Mật khẩu mạnh >= 12 ký tự)* | Để đổi pass Admin có sẵn, chạy `npm run admin:create -- --update-password` |
+| `RECAPTCHA_SECRET_KEY` | *(Secret key reCAPTCHA v3)* | Bắt buộc khi kích hoạt chống bot |
+| `RECAPTCHA_MIN_SCORE` | `0.5` | Ngưỡng điểm reCAPTCHA v3 |
+| `GOOGLE_CLIENT_ID` | *(OAuth 2.0 Client ID)* | Bắt buộc cho Đăng nhập Google |
+| `MOMO_PARTNER_CODE` / `MOMO_ACCESS_KEY` / `MOMO_SECRET_KEY` | *(Credential cổng MoMo)* | Dùng sandbox hoặc production tương ứng |
+| `MOMO_REDIRECT_URL` | `https://cooking-api-uyfj.onrender.com/payment/momo/callback` | Bắt buộc trên Production |
+| `MOMO_IPN_URL` | `https://cooking-api-uyfj.onrender.com/api/v1/payment/momo/ipn` | Bắt buộc trên Production |
+| `GHN_API_TOKEN` / `GHN_SHOP_ID` | *(Token & ShopId GHN)* | Bỏ trống hệ thống tự fallback biểu phí nội bộ |
+| `GHN_VERIFY_SSL` | `true` | Luôn bật xác thực TLS |
+| `GHN_MAX_COD_AMOUNT` | `50000000` | Hạn mức thu hộ COD tối đa (VNĐ) |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `AI_API_KEY` | *(API key LLM)* | Dùng cho gợi ý sản phẩm & thực đơn AI (`GEMINI_MODEL` tùy chọn) |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | *(Cloudinary — khuyến nghị)* | Nếu bỏ trống, ảnh được nén client-side và lưu Data URI <= 600KB |
+| `MAIL_BRAND` / `BREVO_API_KEY` *(hoặc SMTP)* | *(Cấu hình gửi OTP)* | Bật `SMTP_REJECT_UNAUTHORIZED=true` trên Production |
 
-5. Bấm **Deploy Web Service**.
-6. Render sẽ bắt đầu build và tự động khởi tạo database. Khi hoàn tất, bạn sẽ nhận được địa chỉ Backend API, ví dụ:  
-   👉 `https://cookapp-api.onrender.com`
+3. *(Tùy chọn)* Nếu muốn nạp bộ dữ liệu mẫu idempotent lên DB trống (không ghi đè User/Admin thật), chạy 1 lần trong Render Shell:
+   ```bash
+   SEED_DEMO_DATA=true npm run db:setup -- --seed-only --no-create-db
+   ```
 
 ---
 
 ## BƯỚC 3: DEPLOY FRONTEND LÊN VERCEL
 
-1. Đăng nhập vào [Vercel Dashboard](https://vercel.com).
-2. Bấm **Add New...** -> **Project**.
-3. Import cùng Git Repository chứa dự án.
-4. Trong màn hình **Configure Project**:
-   - **Project Name**: `cookapp` (hoặc tên tùy thích)
-   - **Framework Preset**: Chọn **Vite**
-   - **Root Directory**: Bấm Edit -> chọn thư mục `web`
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-5. Mở rộng mục **Environment Variables** và thêm biến môi trường kết nối Backend:
+1. Trên [Vercel Dashboard](https://vercel.com), import repo với **Root Directory**: `web`, **Framework Preset**: `Vite`.
+2. Cấu hình **Environment Variables** trên Vercel:
 
 | Tên Biến (Key) | Giá Trị (Value) | Ghi Chú |
 | :--- | :--- | :--- |
-| `VITE_API_URL` | `https://cookapp-api.onrender.com` | Địa chỉ Backend trên Render (không có dấu gạch chéo `/` ở cuối) |
-| `VITE_GOOGLE_CLIENT_ID` | *(Tùy chọn)* | Client ID nếu bạn dùng Google Sign-In |
+| `VITE_API_URL` | `https://cooking-api-uyfj.onrender.com` | Không có dấu `/` cuối |
+| `VITE_RECAPTCHA_SITE_KEY` | *(Site key reCAPTCHA v3)* | Đảm bảo whitelist domain `cooking-lemon.vercel.app` trên Google reCAPTCHA Admin |
+| `VITE_GOOGLE_CLIENT_ID` | *(OAuth 2.0 Client ID)* | Trùng với `GOOGLE_CLIENT_ID` trên Render |
 
-6. Bấm **Deploy**.
-7. Sau khoảng 1 phút, Vercel sẽ cấp cho bạn một domain thật, ví dụ:  
-   👉 `https://cookapp-web.vercel.app`
-
----
-
-## BƯỚC 4: KẾT NỐI HAI BÊN (CẬP NHẬT CORS TRÊN RENDER)
-
-1. Copy tên miền Vercel của bạn (ví dụ: `https://cookapp-web.vercel.app`).
-2. Quay lại [Render Dashboard](https://dashboard.render.com) -> vào Web Service `cookapp-api` -> chọn tab **Environment**.
-3. Sửa biến `CORS_ORIGIN`:
-   ```
-   CORS_ORIGIN = https://cookapp-web.vercel.app
-   ```
-4. Bấm **Save Changes**. Render sẽ tự động lưu và khởi động lại dịch vụ trong vài giây.
+3. Các Security Headers & Content-Security-Policy được khai báo sẵn trong `web/vercel.json` và `vercel.json`.
 
 ---
 
-## BƯỚC 5: TÀI KHOẢN MẪU KHỞI TẠO SẴN
+## KIỂM TRA SAU DEPLOY
 
-Sau khi Render chạy xong lệnh `npm run db:setup`, Database mới đã có sẵn các tài khoản sau để bạn đăng nhập thử nghiệm ngay:
-
-- **Tài khoản Quản trị (Admin Portal `/admin`)**:
-  - Email: `admin@cook.local`
-  - Mật khẩu: `Admin@Cook123456`
-- **Tài khoản Người bán / Seller**:
-  - Email: `demo-seller@cook.local`
-  - Mật khẩu: `Demo@Cook123456`
-- **Tài khoản Khách hàng / Buyer**:
-  - Email: `demo-buyer@cook.local`
-  - Mật khẩu: `Demo@Cook123456`
-
----
-
-## KIỂM TRA HOẠT ĐỘNG
-1. Mở trang web Vercel trên trình duyệt.
-2. Thử truy cập `/shop` (KitchenCook Store):
-   - Bấm **Đăng nhập** -> Modal Be - Trắng mới mở lên.
-   - Thử tạo tài khoản mới với Số điện thoại di động Việt Nam.
-   - Thử thêm sản phẩm đồ bếp vào giỏ hàng và đặt đơn hàng.
-3. Thử chuyển sang trang chủ CookingBoy (`/`):
-   - Đọc công thức, lưu công thức và kiểm tra trạng thái đăng nhập liên thông (SSO).
+1. `GET https://cooking-api-uyfj.onrender.com/api/healthz` → `200 {"ok":true}`
+2. `GET https://cooking-api-uyfj.onrender.com/api/readyz` → `200 {"ok":true,"db":true}`
+3. Mở `https://cooking-lemon.vercel.app` (Desktop & Mobile `390×844`) kiểm tra đăng nhập, duyệt sản phẩm KitchenCook (`/shop`), công thức (`/recipes`), blog (`/blog`) và cổng Admin (`/admin/login`).

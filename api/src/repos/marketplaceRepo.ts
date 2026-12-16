@@ -1,9 +1,9 @@
+import { randomBytes } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { pool } from '../db/pool.js';
 import type {
   ProductCategory,
-  Product,
   ProductVariant,
-  InventoryMovement,
   ProductWithSeller,
   CartItem,
   Order,
@@ -14,9 +14,7 @@ import type {
   ProductBundle,
   BundleWithItems,
   BundleItem,
-  SellerProfile,
   SellerProfileWithUser,
-  CreateProductInput,
 } from '../types/marketplace.js';
 
 // Chuyển đổi dữ liệu tổng số lượng sang kiểu số hợp lệ
@@ -90,25 +88,6 @@ export async function getSellerStats(userId: number) {
     total_orders: Number(orderRes.rows[0]?.total_orders || 0),
     total_revenue: Number(orderRes.rows[0]?.total_revenue || 0)
   };
-}
-
-// Tạo hồ sơ người bán hàng mới hoặc cập nhật hồ sơ cũ nếu đã tồn tại
-export async function createSellerProfile(
-  userId: number,
-  data: { store_name: string; store_description: string | null; phone: string | null; address: string | null }
-): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `INSERT INTO seller_profiles (user_id, store_name, store_description, phone, address)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (user_id) DO UPDATE SET
-       store_name = EXCLUDED.store_name,
-       store_description = EXCLUDED.store_description,
-       phone = EXCLUDED.phone,
-       address = EXCLUDED.address,
-       updated_at = NOW()`,
-    [userId, data.store_name, data.store_description, data.phone, data.address]
-  );
-  return (rowCount ?? 0) > 0;
 }
 
 // Kiểm tra xem một người dùng đã đăng ký tài khoản người bán (Seller) hay chưa
@@ -306,106 +285,6 @@ export async function getFeaturedProducts(limit: number): Promise<ProductWithSel
   return rows as ProductWithSeller[];
 }
 
-function slugify(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '');
-}
-
-// Tạo sản phẩm mới đăng bán từ người bán hàng
-export async function createProduct(
-  sellerId: number,
-  data: CreateProductInput
-): Promise<number | null> {
-  const baseSlug = slugify(data.name);
-  const slug = `${baseSlug}-${Date.now()}`;
-
-  const { rows } = await pool.query(
-    `INSERT INTO products
-       (seller_id, category_id, name, slug, description, price, sale_price,
-        image_url, images, product_type, specs, stock, unit, recipe_id, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'pending')
-     RETURNING id`,
-    [
-      sellerId, data.category_id, data.name, slug, data.description,
-      data.price, data.sale_price, data.image_url,
-      JSON.stringify(data.images), data.product_type,
-      JSON.stringify(data.specs), data.stock, data.unit, data.recipe_id,
-    ]
-  );
-  return Number(rows[0]?.id ?? 0) || null;
-}
-
-// Cập nhật thông tin chi tiết của sản phẩm đã đăng bán
-export async function updateProduct(
-  id: number,
-  sellerId: number,
-  data: Partial<CreateProductInput>
-): Promise<boolean> {
-  const sets: string[] = [];
-  const params: unknown[] = [];
-  let idx = 1;
-
-  if (data.name !== undefined) { sets.push(`name = $${idx++}`); params.push(data.name); }
-  if (data.description !== undefined) { sets.push(`description = $${idx++}`); params.push(data.description); }
-  if (data.price !== undefined) { sets.push(`price = $${idx++}`); params.push(data.price); }
-  if (data.sale_price !== undefined) { sets.push(`sale_price = $${idx++}`); params.push(data.sale_price); }
-  if (data.image_url !== undefined) { sets.push(`image_url = $${idx++}`); params.push(data.image_url); }
-  if (data.images !== undefined) { sets.push(`images = $${idx++}`); params.push(JSON.stringify(data.images)); }
-  if (data.category_id !== undefined) { sets.push(`category_id = $${idx++}`); params.push(data.category_id); }
-  if (data.specs !== undefined) { sets.push(`specs = $${idx++}`); params.push(JSON.stringify(data.specs)); }
-  if (data.stock !== undefined) { sets.push(`stock = $${idx++}`); params.push(data.stock); }
-  if (data.unit !== undefined) { sets.push(`unit = $${idx++}`); params.push(data.unit); }
-
-  if (sets.length === 0) return false;
-  sets.push('updated_at = NOW()');
-
-  params.push(id, sellerId);
-  const { rowCount } = await pool.query(
-    `UPDATE products SET ${sets.join(', ')} WHERE id = $${idx++} AND seller_id = $${idx}`,
-    params
-  );
-  return (rowCount ?? 0) > 0;
-}
-
-// Xóa sản phẩm của người bán (cập nhật trạng thái sang 'deleted')
-export async function deleteProduct(id: number, sellerId: number): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `UPDATE products SET status = 'deleted', is_available = FALSE WHERE id = $1 AND seller_id = $2`,
-    [id, sellerId]
-  );
-  return (rowCount ?? 0) > 0;
-}
-
-// Lấy danh sách sản phẩm của một người bán hàng cụ thể
-export async function getProductsBySeller(
-  sellerId: number,
-  limit: number,
-  offset: number
-): Promise<{ rows: Product[]; total: number }> {
-  const [dataResult, countResult] = await Promise.all([
-    pool.query(
-      `SELECT p.*, pc.name AS category_name
-       FROM products p
-       LEFT JOIN product_categories pc ON p.category_id = pc.id
-       WHERE p.seller_id = $1 AND p.status != 'deleted'
-       ORDER BY p.created_at DESC
-       LIMIT $2 OFFSET $3`,
-      [sellerId, limit, offset]
-    ),
-    pool.query(`SELECT COUNT(*) AS total FROM products WHERE seller_id = $1 AND status != 'deleted'`, [sellerId]),
-  ]);
-  return {
-    rows: dataResult.rows as Product[],
-    total: parseTotal(countResult.rows[0]?.total),
-  };
-}
-
 /* ================================================================
  * Cart
  * ================================================================ */
@@ -533,10 +412,6 @@ export async function createOrder(
   try {
     await client.query('BEGIN');
 
-    // Tạo mã đơn hàng độc nhất chuẩn thương hiệu KitchenCook: KC-XXXXXX
-    const randomSuffix = Math.floor(100000 + Math.random() * 900000);
-    const orderCode = `KC-${randomSuffix}`;
-
     // Kiểm tra tồn kho & trừ stock an toàn (hỗ trợ cả biến thể lẫn sản phẩm cha)
     for (const item of items) {
       if (item.variant_id) {
@@ -565,48 +440,81 @@ export async function createOrder(
       if (rows.length === 0) {
         throw { status: 400, message: `Sản phẩm "${item.product_name}" đã hết hàng hoặc không đủ số lượng.` };
       }
+    }
 
-      // Ghi nhật ký biến động kho (Inventory Movements)
+    const isInstant = shipping.delivery_type === 'instant_1h';
+    const estimatedDelivery = isInstant ? new Date(Date.now() + 90 * 60 * 1000) : null;
+    const carrierName = isInstant ? 'Hỏa Tốc 1-2H (Shipper nội thành)' : null;
+    const shippingPartner = isInstant ? 'KitchenCook Express' : 'GHN Express';
+
+    // Sinh mã đơn hàng độc nhất (CSPRNG + retry SAVEPOINT nếu đụng unique violation 23505)
+    const now = new Date();
+    const dateTag = `${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+    let orderId = 0;
+    let orderCode = '';
+    const maxOrderCodeAttempts = 5;
+
+    for (let attempt = 1; attempt <= maxOrderCodeAttempts; attempt++) {
+      const candidateCode = `KC-${dateTag}-${randomBytes(4).toString('hex').toUpperCase()}`;
+      await client.query('SAVEPOINT order_insert_sp');
+      try {
+        const orderResult = await client.query(
+          `INSERT INTO orders (
+             buyer_id, total_amount, shipping_name, shipping_phone, shipping_address,
+             payment_method, note, shipping_fee, to_district_id, to_ward_code,
+             delivery_type, carrier_name, estimated_delivery_at, ref_recipe_id,
+             order_code, shipping_partner
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+           RETURNING id, order_code`,
+          [
+            buyerId,
+            totalAmount,
+            shipping.name,
+            shipping.phone,
+            shipping.address,
+            shipping.payment_method,
+            shipping.note,
+            shipping.shipping_fee || 0,
+            shipping.to_district_id || null,
+            shipping.to_ward_code || null,
+            shipping.delivery_type || 'standard',
+            carrierName,
+            estimatedDelivery,
+            shipping.ref_recipe_id || null,
+            candidateCode,
+            shippingPartner,
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT order_insert_sp');
+        orderId = Number(orderResult.rows[0]?.id);
+        orderCode = String(orderResult.rows[0]?.order_code ?? candidateCode);
+        break;
+      } catch (err) {
+        await client.query('ROLLBACK TO SAVEPOINT order_insert_sp');
+        const pgErr = err as { code?: string; constraint?: string };
+        const isOrderCodeConflict =
+          pgErr?.code === '23505' &&
+          (!pgErr.constraint || pgErr.constraint.includes('order_code'));
+        if (isOrderCodeConflict && attempt < maxOrderCodeAttempts) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!orderId) {
+      throw { status: 500, message: 'Không thể khởi tạo mã đơn hàng duy nhất, vui lòng thử lại.' };
+    }
+
+    // Ghi nhật ký biến động kho (Inventory Movements) với orderCode đã xác nhận
+    for (const item of items) {
       await client.query(
         `INSERT INTO inventory_movements (product_id, variant_id, type, quantity_delta, reason)
          VALUES ($1, $2, 'order_deduct', -$3, $4)`,
         [item.product_id, item.variant_id || null, item.quantity, `Tạo đơn hàng ${orderCode}`]
       );
     }
-
-    const isInstant = shipping.delivery_type === 'instant_1h';
-    const estimatedDelivery = isInstant ? new Date(Date.now() + 90 * 60 * 1000) : null;
-    const carrierName = isInstant ? 'Hỏa Tốc 1-2H (Shipper nội thành)' : null;
-
-    // Tạo order
-    const orderResult = await client.query(
-      `INSERT INTO orders (
-         buyer_id, total_amount, shipping_name, shipping_phone, shipping_address,
-         payment_method, note, shipping_fee, to_district_id, to_ward_code,
-         delivery_type, carrier_name, estimated_delivery_at, ref_recipe_id,
-         order_code, shipping_partner
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'GHN Express')
-       RETURNING id, order_code`,
-      [
-        buyerId,
-        totalAmount,
-        shipping.name,
-        shipping.phone,
-        shipping.address,
-        shipping.payment_method,
-        shipping.note,
-        shipping.shipping_fee || 0,
-        shipping.to_district_id || null,
-        shipping.to_ward_code || null,
-        shipping.delivery_type || 'standard',
-        carrierName,
-        estimatedDelivery,
-        shipping.ref_recipe_id || null,
-        orderCode,
-      ]
-    );
-    const orderId = Number(orderResult.rows[0]?.id);
 
     if (isInstant) {
       await client.query(
@@ -757,39 +665,41 @@ export async function updateOrderStatus(orderId: number, status: string, reason?
 }
 
 /**
- * Tự động hoàn kho sản phẩm (và biến thể) khi hủy đơn hàng
+ * Tự động hoàn kho sản phẩm (và biến thể) khi hủy đơn hàng.
+ * Khi truyền `db` (PoolClient của transaction), lỗi sẽ được throw để rollback đồng bộ với trạng thái đơn.
  */
-export async function restockOrderItems(orderId: number): Promise<void> {
+export async function restockOrderItems(
+  orderId: number,
+  db?: Pick<PoolClient, 'query'>
+): Promise<void> {
+  const runner = db ?? pool;
   try {
-    const { rows: items } = await pool.query<{ product_id: number; variant_id: number | null; quantity: number }>(
+    const { rows: items } = await runner.query<{ product_id: number; variant_id: number | null; quantity: number }>(
       'SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = $1',
       [orderId]
     );
     for (const item of items) {
       if (item.product_id && item.quantity > 0) {
-        // Hoàn kho biến thể nếu có
         if (item.variant_id) {
-          await pool.query(
-            `UPDATE product_variants 
+          await runner.query(
+            `UPDATE product_variants
              SET stock = stock + $1, updated_at = NOW()
              WHERE id = $2`,
             [item.quantity, item.variant_id]
           );
         }
 
-        // Hoàn kho sản phẩm chính
-        await pool.query(
-          `UPDATE products 
-           SET stock = stock + $1, 
+        await runner.query(
+          `UPDATE products
+           SET stock = stock + $1,
                total_sold = GREATEST(0, total_sold - $1),
                is_available = CASE WHEN (stock + $1) > 0 THEN TRUE ELSE is_available END,
-               updated_at = NOW() 
+               updated_at = NOW()
            WHERE id = $2`,
           [item.quantity, item.product_id]
         );
 
-        // Ghi nhật ký biến động kho
-        await pool.query(
+        await runner.query(
           `INSERT INTO inventory_movements (product_id, variant_id, type, quantity_delta, reason, order_id)
            VALUES ($1, $2, 'order_restock', $3, $4, $5)`,
           [item.product_id, item.variant_id || null, item.quantity, `Hoàn kho khi hủy/hoàn tiền đơn #${orderId}`, orderId]
@@ -799,49 +709,8 @@ export async function restockOrderItems(orderId: number): Promise<void> {
     console.info(`[Restock] Hoàn kho thành công cho ${items.length} mặt hàng của đơn #${orderId}`);
   } catch (err) {
     console.error(`[Restock] Lỗi hoàn kho cho đơn #${orderId}:`, err);
+    if (db) throw err;
   }
-}
-
-/**
- * Khách yêu cầu hoàn tiền cho đơn đã thanh toán online (chuyển sang refund_pending)
- */
-export async function requestOrderRefund(orderId: number, reason: string): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `UPDATE orders 
-     SET status = 'refund_pending', 
-         refund_reason = $2, 
-         cancel_reason = $2,
-         updated_at = NOW() 
-     WHERE id = $1 AND status NOT IN ('delivering', 'delivered', 'completed', 'cancelled')`,
-    [orderId, reason]
-  );
-  return (rowCount ?? 0) > 0;
-}
-
-/**
- * Admin duyệt hoàn tiền: đổi trạng thái sang cancelled, payment_status sang refunded, lưu mã đối soát & ghi chú, tự động hoàn kho
- */
-export async function confirmOrderRefund(
-  orderId: number,
-  refundTransCode?: string | null,
-  refundNote?: string | null
-): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `UPDATE orders 
-     SET status = 'cancelled', 
-         payment_status = 'refunded', 
-         refund_transaction_code = COALESCE($2, refund_transaction_code),
-         refund_note = COALESCE($3, refund_note),
-         refunded_at = NOW(), 
-         updated_at = NOW() 
-     WHERE id = $1 AND status = 'refund_pending'`,
-    [orderId, refundTransCode || null, refundNote || null]
-  );
-  if ((rowCount ?? 0) > 0) {
-    await restockOrderItems(orderId);
-    return true;
-  }
-  return false;
 }
 
 /**
@@ -851,7 +720,7 @@ export async function confirmOrderRefund(
 export async function cancelAndRestockExpiredOrders(timeoutMinutes = 15): Promise<number> {
   try {
     const { rows } = await pool.query<{ id: number }>(
-      `SELECT id FROM orders 
+      `SELECT id FROM orders
        WHERE status = 'pending'
          AND payment_method IN ('momo', 'bank_transfer')
          AND (payment_status IS NULL OR payment_status != 'paid')
@@ -861,18 +730,39 @@ export async function cancelAndRestockExpiredOrders(timeoutMinutes = 15): Promis
 
     let cancelledCount = 0;
     for (const row of rows) {
-      const { rowCount } = await pool.query(
-        `UPDATE orders 
-         SET status = 'cancelled', 
-             cancel_reason = 'Quá thời hạn thanh toán online (' || $2 || ' phút)', 
-             updated_at = NOW() 
-         WHERE id = $1 AND status = 'pending'`,
-        [row.id, timeoutMinutes]
-      );
-      if ((rowCount ?? 0) > 0) {
-        await restockOrderItems(row.id);
-        cancelledCount++;
-        console.info(`[Stock-Auto-Release] Đã tự động hủy và hoàn kho đơn #${row.id} do hết hạn thanh toán online.`);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const locked = await client.query<{ status: string; payment_status: string | null }>(
+          'SELECT status, payment_status FROM orders WHERE id = $1 FOR UPDATE SKIP LOCKED',
+          [row.id]
+        );
+        const cur = locked.rows[0];
+        if (!cur || cur.status !== 'pending' || cur.payment_status === 'paid') {
+          await client.query('ROLLBACK');
+          continue;
+        }
+        const { rowCount } = await client.query(
+          `UPDATE orders
+           SET status = 'cancelled',
+               cancel_reason = 'Quá thời hạn thanh toán online (' || $2 || ' phút)',
+               updated_at = NOW()
+           WHERE id = $1 AND status = 'pending' AND COALESCE(payment_status, '') <> 'paid'`,
+          [row.id, timeoutMinutes]
+        );
+        if ((rowCount ?? 0) > 0) {
+          await restockOrderItems(row.id, client);
+          await client.query('COMMIT');
+          cancelledCount++;
+          console.info(`[Stock-Auto-Release] Đã tự động hủy và hoàn kho đơn #${row.id} do hết hạn thanh toán online.`);
+        } else {
+          await client.query('ROLLBACK');
+        }
+      } catch (innerErr) {
+        await client.query('ROLLBACK');
+        console.error(`[Stock-Auto-Release] Lỗi xử lý đơn #${row.id}:`, innerErr);
+      } finally {
+        client.release();
       }
     }
     return cancelledCount;
@@ -1053,71 +943,13 @@ export async function getBundleBySlug(slug: string): Promise<BundleWithItems | n
 }
 
 /* ================================================================
- * Admin — duyệt sản phẩm
- * ================================================================ */
-
-// Quản trị viên lấy danh sách toàn bộ sản phẩm của hệ thống (phân trang và lọc theo trạng thái duyệt)
-export async function getAllProductsAdmin(
-  limit: number,
-  offset: number,
-  status?: string
-): Promise<{ rows: ProductWithSeller[]; total: number }> {
-  const conditions: string[] = [];
-  const params: (string | number)[] = [];
-
-  if (status) {
-    params.push(status);
-    conditions.push(`p.status = $${params.length}`);
-  }
-
-  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  const [dataResult, countResult] = await Promise.all([
-    pool.query(
-      `SELECT p.*, pc.name AS category_name, pc.slug AS category_slug,
-              u.full_name AS seller_name, u.avatar_url AS seller_avatar,
-              sp.store_name
-       FROM products p
-       LEFT JOIN product_categories pc ON p.category_id = pc.id
-       LEFT JOIN users u ON p.seller_id = u.id
-       LEFT JOIN seller_profiles sp ON p.seller_id = sp.user_id
-       ${where}
-       ORDER BY p.created_at DESC
-       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, limit, offset]
-    ),
-    pool.query(
-      `SELECT COUNT(*) AS total FROM products p ${where}`,
-      params
-    ),
-  ]);
-
-  return {
-    rows: dataResult.rows as ProductWithSeller[],
-    total: parseTotal(countResult.rows[0]?.total),
-  };
-}
-
-// Quản trị viên cập nhật trạng thái duyệt của sản phẩm (approved, pending, rejected)
-export async function updateProductStatus(productId: number, status: string): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    'UPDATE products SET status = $1, updated_at = NOW() WHERE id = $2',
-    [status, productId]
-  );
-  return (rowCount ?? 0) > 0;
-}
-
-/* ================================================================
  * Smart Features: Recipe → Products matching
  * ================================================================ */
 
 /**
-
-/**
  * Lấy danh sách products theo mảng IDs (cho AI recommend).
  */
-  // Lấy danh sách products theo mảng IDs (cho AI recommend)
-  export async function getProductsByIds(ids: number[]): Promise<ProductWithSeller[]> {
+export async function getProductsByIds(ids: number[]): Promise<ProductWithSeller[]> {
   if (ids.length === 0) return [];
 
   const { rows } = await pool.query(

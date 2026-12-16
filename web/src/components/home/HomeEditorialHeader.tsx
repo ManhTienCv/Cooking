@@ -62,9 +62,9 @@ export default function HomeEditorialHeader() {
           ))}
         </div>
 
-        {/* Circle categories — cuộn ngang mượt trên mobile */}
-        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex min-w-min snap-x snap-mandatory justify-center gap-4 sm:gap-6 md:gap-8">
+        {/* Circle categories — cuộn ngang nội bộ trên mobile, không kéo giãn trang */}
+        <div className="w-full max-w-full overflow-x-auto pb-2 sm:pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex w-max min-w-full snap-x snap-mandatory justify-start lg:justify-center gap-4 px-1 sm:gap-6 md:gap-8">
             {CIRCLE_CATEGORIES.map((cat, idx) => (
               <RevealStaggerItem
                 key={cat.name}

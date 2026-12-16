@@ -1,19 +1,8 @@
-import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { Reveal } from '../motion/ScrollReveal';
 
 export default function HomeCallToAction() {
-  useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      const VT = window.VanillaTilt;
-      if (VT) {
-        VT.init(Array.from(document.querySelectorAll('.cta-container [data-tilt]')));
-      }
-    });
-    return () => cancelAnimationFrame(id);
-  }, []);
-
   return (
     <section className="py-16 sm:py-24 cta-container">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">

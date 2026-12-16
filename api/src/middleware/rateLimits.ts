@@ -1,14 +1,6 @@
 import rateLimit from 'express-rate-limit';
-import { env } from '../env.js';
 
-const skipTestRequests = (req: any) => {
-  return (
-    req.headers['x-test-bypass'] === 'true' ||
-    (env.testOtpCode && req.headers['x-test-bypass'] === env.testOtpCode) ||
-    process.env.NODE_ENV === 'test' ||
-    process.env.NODE_ENV === 'development'
-  );
-};
+const skipTestRequests = () => process.env.NODE_ENV === 'test';
 
 export const authLoginRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -48,6 +40,34 @@ export const authForgotPasswordRateLimit = rateLimit({
     res.status(429).json({
       success: false,
       message: 'Quá nhiều yêu cầu gửi mã. Vui lòng thử lại sau.',
+    });
+  },
+});
+
+export const authResetPasswordRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRequests,
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      message: 'Quá nhiều lần thử đặt lại mật khẩu. Vui lòng thử lại sau.',
+    });
+  },
+});
+
+export const authEmailChangeRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipTestRequests,
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      message: 'Quá nhiều yêu cầu thay đổi email. Vui lòng thử lại sau.',
     });
   },
 });

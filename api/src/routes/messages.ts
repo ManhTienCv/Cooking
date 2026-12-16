@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/requireAuth.js';
+import { requireCsrf } from '../middleware/csrf.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { openMessageStream } from '../lib/messageStream.js';
 import * as messagesService from '../services/messagesService.js';
@@ -11,7 +12,7 @@ messagesRouter.get('/conversations', requireAuth, asyncHandler(async (req, res) 
   res.json({ success: true, ...result });
 }));
 
-messagesRouter.post('/conversations', requireAuth, asyncHandler(async (req, res) => {
+messagesRouter.post('/conversations', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await messagesService.startConversation(req.session.userId!, req.body);
   res.json({ success: true, ...result });
 }));
@@ -26,17 +27,17 @@ messagesRouter.get('/conversations/:id/messages', requireAuth, asyncHandler(asyn
   res.json({ success: true, ...result });
 }));
 
-messagesRouter.post('/conversations/:id/messages', requireAuth, asyncHandler(async (req, res) => {
+messagesRouter.post('/conversations/:id/messages', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await messagesService.sendMessage(req.session.userId!, req.params.id, req.body);
   res.json({ success: true, ...result });
 }));
 
-messagesRouter.post('/conversations/:id/read', requireAuth, asyncHandler(async (req, res) => {
+messagesRouter.post('/conversations/:id/read', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await messagesService.markConversationRead(req.session.userId!, req.params.id);
   res.json(result);
 }));
 
-messagesRouter.delete('/conversations/:id', requireAuth, asyncHandler(async (req, res) => {
+messagesRouter.delete('/conversations/:id', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const result = await messagesService.deleteConversation(req.session.userId!, req.params.id);
   res.json(result);
 }));

@@ -10,8 +10,7 @@
     "start": "node dist/index.js",
     "db:setup": "tsx src/scripts/setupDb.ts",
     "admin:create": "tsx src/scripts/db/createAdminCli.ts",
-    "seed:default-content": "tsx src/scripts/setupDb.ts --seed-only --no-create-db",
-    "list:missing-images": "tsx src/scripts/list-missing-images.ts"
+    "seed:default-content": "tsx src/scripts/setupDb.ts --seed-only --no-create-db"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

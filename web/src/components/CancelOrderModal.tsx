@@ -10,7 +10,7 @@ interface CancelOrderModalProps {
   orderId: number | null;
   onClose: () => void;
   onSuccess: (refundPending?: boolean) => void;
-  role: 'buyer' | 'seller';
+  role?: 'buyer';
 }
 
 const PREDEFINED_REASONS = [
@@ -22,7 +22,7 @@ const PREDEFINED_REASONS = [
   'Khác (vui lòng ghi rõ lý do bên dưới)',
 ];
 
-export default function CancelOrderModal({ open, orderId, onClose, onSuccess, role }: CancelOrderModalProps) {
+export default function CancelOrderModal({ open, orderId, onClose, onSuccess }: CancelOrderModalProps) {
   const [selectedReason, setSelectedReason] = useState(PREDEFINED_REASONS[0]);
   const [customReason, setCustomReason] = useState('');
   const [loading, setLoading] = useState(false);
@@ -43,14 +43,9 @@ export default function CancelOrderModal({ open, orderId, onClose, onSuccess, ro
     setLoading(false);
     try {
       setLoading(true);
-      const url = role === 'seller'
-        ? `/api/marketplace/seller/orders/${orderId}/status`
-        : `/api/marketplace/orders/${orderId}/cancel`;
-
+      const url = `/api/marketplace/orders/${orderId}/cancel`;
       const method = 'PUT';
-      const body = role === 'seller'
-        ? JSON.stringify({ status: 'cancelled', reason: finalReason })
-        : JSON.stringify({ reason: finalReason });
+      const body = JSON.stringify({ reason: finalReason });
 
       const data = await apiJson<{ success?: boolean; refund_pending?: boolean; message?: string }>(url, {
         method,

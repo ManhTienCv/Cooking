@@ -49,6 +49,10 @@ export default function MarketOrdersTab() {
   const [search, setSearch] = useState('');
   const [dispatchingId, setDispatchingId] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [integrations, setIntegrations] = useState<{
+    momo: { configured: boolean; sandbox: boolean };
+    ghn: { configured: boolean; sandbox: boolean };
+  } | null>(null);
   const PAGE_SIZE = 10;
 
   const loadOrders = useCallback(async () => {
@@ -72,6 +76,22 @@ export default function MarketOrdersTab() {
   useEffect(() => {
     void loadOrders();
   }, [loadOrders]);
+
+  useEffect(() => {
+    apiJson<{
+      success: boolean;
+      momo: { configured: boolean; sandbox: boolean };
+      ghn: { configured: boolean; sandbox: boolean };
+    }>('/api/marketplace/integrations/status')
+      .then((res) => {
+        if (res?.momo && res?.ghn) {
+          setIntegrations({ momo: res.momo, ghn: res.ghn });
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+  }, []);
 
   const onUpdateStatus = useCallback(async (orderId: number, status: string) => {
     try {
@@ -204,10 +224,22 @@ export default function MarketOrdersTab() {
     <div className="font-vietnam space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
-            <Package className="w-6 h-6 text-slate-900 dark:text-white" />
-            Quản lý Đơn Hàng KitchenCook
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
+              <Package className="w-6 h-6 text-slate-900 dark:text-white" />
+              Quản lý Đơn Hàng KitchenCook
+            </h2>
+            {integrations?.ghn.sandbox && (
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60">
+                GHN Sandbox / Demo
+              </span>
+            )}
+            {integrations?.momo.sandbox && (
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-pink-100 text-pink-800 dark:bg-pink-900/40 dark:text-pink-300 border border-pink-200 dark:border-pink-700/60">
+                MoMo Sandbox / Demo
+              </span>
+            )}
+          </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             Đóng gói, quản lý thanh toán MoMo/COD và 1-Click gửi vận đơn GHN Express cho khách hàng.
           </p>
@@ -220,6 +252,13 @@ export default function MarketOrdersTab() {
           Làm mới
         </button>
       </div>
+
+      {/* Cảnh báo cấu hình GHN nếu thiếu biến môi trường */}
+      {integrations && !integrations.ghn.configured && (
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          <strong>Lưu ý cấu hình GHN Express:</strong> Máy chủ chưa có đủ <code className="font-mono font-bold">GHN_API_TOKEN</code> và <code className="font-mono font-bold">GHN_SHOP_ID</code>. Nút <strong>1-Click GHN</strong> sẽ báo lỗi cấu hình cho đến khi bổ sung biến môi trường trên Render (phí vận chuyển phía khách hàng vẫn chạy bình thường nhờ biểu phí dự phòng).
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-4 bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-sm">

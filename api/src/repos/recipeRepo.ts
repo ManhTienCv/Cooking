@@ -145,7 +145,7 @@ export async function countSearchRecipesWithViewer(
 export async function getRecipeById(id: number, viewerId: number | null): Promise<RecipeWithAuthor | null> {
   const v = viewerId ?? 0;
   const { rows } = await pool.query(
-    `SELECT r.*, r.calories, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar, u.email AS author_email
+    `SELECT r.*, r.calories, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar
      FROM recipes r
      LEFT JOIN recipe_categories c ON r.category_id = c.id
      LEFT JOIN users u ON r.author_id = u.id
@@ -414,10 +414,10 @@ export async function getRecipeTaggedProducts(recipeId: number): Promise<RecipeT
        p.rating,
        p.total_reviews,
        p.seller_id,
-       COALESCE(sp.store_name, u.full_name) AS store_name
+       COALESCE(sp.store_name, u.full_name, 'KitchenCook') AS store_name
      FROM recipe_tagged_products rtp
      JOIN products p ON p.id = rtp.product_id
-     JOIN users u ON u.id = p.seller_id
+     LEFT JOIN users u ON u.id = p.seller_id
      LEFT JOIN seller_profiles sp ON sp.user_id = p.seller_id
      WHERE rtp.recipe_id = $1 AND p.is_available = true
      ORDER BY rtp.created_at ASC`,

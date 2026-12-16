@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 
 import { apiFetch, apiJson } from '../../lib/api';
+import { compressImageFile } from '../../lib/compressImage';
 import { Reveal } from '../../components/motion/ScrollReveal';
 import PageBackBar from '../../components/ui/PageBackBar';
 import { scrollWindowToTop } from '../../lib/scroll';
@@ -116,9 +117,9 @@ export default function OrderDetail() {
     return ['pending', 'confirmed', 'preparing'].includes(order.status);
   }, [order, isCancelled, isRefundPending]);
   const getPaidViaLabel = (via: string | null | undefined) => {
-    if (!via) return 'Ví Cook';
-    if (via === 'cookpay') return 'Ví Cook';
+    if (!via) return 'Thanh toán trực tuyến';
     if (via === 'momo') return 'Ví MoMo';
+    if (via === 'bank_transfer') return 'Chuyển khoản ngân hàng (VietQR)';
     if (via === 'cod') return 'Thanh toán khi nhận hàng';
     return via;
   };
@@ -162,23 +163,24 @@ export default function OrderDetail() {
         toast.error(`Ảnh ${file.name} vượt quá 5MB`);
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const b64 = reader.result as string;
-        setReviewForms((prev) => {
-          const existing = prev[productId] ?? DEFAULT_REVIEW_FORM;
-          if (existing.images.length >= 5) return prev;
-          return {
-            ...prev,
-            [productId]: {
-              ...existing,
-              images: [...existing.images, b64],
-              submitted: false,
-            },
-          };
+      void compressImageFile(file, { maxWidth: 1000, maxHeight: 1000, maxBytes: 350 * 1024 })
+        .then((b64) => {
+          setReviewForms((prev) => {
+            const existing = prev[productId] ?? DEFAULT_REVIEW_FORM;
+            if (existing.images.length >= 5) return prev;
+            return {
+              ...prev,
+              [productId]: {
+                ...existing,
+                images: [...existing.images, b64],
+                submitted: false,
+              },
+            };
+          });
+        })
+        .catch((err) => {
+          toast.error(err instanceof Error ? err.message : `Không thể xử lý ảnh ${file.name}`);
         });
-      };
-      reader.readAsDataURL(file);
     });
   };
 
@@ -762,8 +764,6 @@ export default function OrderDetail() {
                         ? 'Thanh toán khi nhận hàng (COD)'
                         : order.payment_method === 'momo'
                         ? 'Ví điện tử MoMo'
-                        : order.payment_method === 'cookpay'
-                        ? 'Ví Cook'
                         : 'Chuyển khoản ngân hàng (VietQR)'}
                     </span>
                   </div>
@@ -853,8 +853,6 @@ export default function OrderDetail() {
                       ? 'Thanh toán khi nhận hàng'
                       : order.payment_method === 'momo'
                       ? 'Ví điện tử MoMo'
-                      : order.payment_method === 'cookpay'
-                      ? 'Ví Cook'
                       : 'Chuyển khoản ngân hàng'}
                   </span>
                 )}

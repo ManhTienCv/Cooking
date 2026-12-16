@@ -57,11 +57,19 @@ export default function Checkout() {
   const [selectedAddressId, setSelectedAddressId] = useState('');
 
   // GHN & Map states
-  const [shippingFee, setShippingFee] = useState(0);
+  const [shippingFee, setShippingFee] = useState<number | null>(null);
   const [toDistrictId, setToDistrictId] = useState<number | null>(null);
   const [toWardCode, setToWardCode] = useState<string | null>(null);
   const [mapModalOpen, setMapModalOpen] = useState(false);
-  const effectiveShippingFee = shippingFee || 29000;
+  const [integrations, setIntegrations] = useState<{
+    momo: { configured: boolean; sandbox: boolean };
+    ghn: { configured: boolean; sandbox: boolean };
+  } | null>(null);
+  // Đồng bộ quy tắc phí vận chuyển phía server: đơn >= 500.000đ miễn phí, còn lại dùng cước GHN hoặc phí chuẩn 29.000đ
+  const effectiveShippingFee = total >= 500000 ? 0 : (shippingFee ?? 29000);
+  const grandTotal = total + effectiveShippingFee;
+  const MOMO_MAX_LIMIT = 50_000_000;
+  const exceedsMoMoLimit = grandTotal > MOMO_MAX_LIMIT;
 
   const [form, setForm] = useState({
     shipping_name: '',
@@ -72,6 +80,12 @@ export default function Checkout() {
   });
 
   const isCheckoutPhoneInvalid = form.shipping_phone.trim() !== '' && !/^[0-9]{10}$/.test(form.shipping_phone.trim());
+
+  useEffect(() => {
+    if (exceedsMoMoLimit && form.payment_method === 'momo') {
+      setForm((f) => ({ ...f, payment_method: 'bank_transfer' }));
+    }
+  }, [exceedsMoMoLimit, form.payment_method]);
 
   const set = useCallback((key: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value })), []);
@@ -103,6 +117,20 @@ export default function Checkout() {
   useEffect(() => {
     void loadMe();
 
+    apiJson<{
+      success: boolean;
+      momo: { configured: boolean; sandbox: boolean };
+      ghn: { configured: boolean; sandbox: boolean };
+    }>('/api/marketplace/integrations/status')
+      .then((res) => {
+        if (res?.momo && res?.ghn) {
+          setIntegrations({ momo: res.momo, ghn: res.ghn });
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+
     const onAuthChange = (event: Event) => {
       const detail = getAuthChangeDetail(event);
       if (detail.authenticated === false) {
@@ -118,23 +146,29 @@ export default function Checkout() {
 
   const calculateGhnShippingFee = useCallback(async (districtId: number, wardCode: string) => {
     try {
-      const feeRes = await apiJson<{ success: boolean; data: { total: number } }>('/api/marketplace/shipping/ghn/fee', {
+      const feeRes = await apiJson<{ success: boolean; data: { total: number; source?: string } }>('/api/marketplace/shipping/ghn/fee', {
         method: 'POST',
         body: JSON.stringify({
           to_district_id: districtId,
           to_ward_code: wardCode,
-          weight: 500,
+          weight: Math.max(500, items.reduce((sum, it) => sum + it.quantity * 500, 0)),
           insurance_value: total,
+          order_subtotal: total,
+          delivery_type: 'standard',
         }),
       });
-      if (feeRes.data?.total) {
+      if (typeof feeRes.data?.total === 'number') {
         setShippingFee(feeRes.data.total);
-        toast.success(`Cập nhật cước vận chuyển GHN: ${feeRes.data.total.toLocaleString('vi-VN')}đ`);
+        if (feeRes.data.total === 0) {
+          toast.success('Đơn hàng đủ điều kiện miễn phí vận chuyển!');
+        } else if (feeRes.data.source === 'ghn') {
+          toast.success(`Cập nhật cước vận chuyển GHN: ${feeRes.data.total.toLocaleString('vi-VN')}đ`);
+        }
       }
     } catch {
-      setShippingFee(29000);
+      setShippingFee(total >= 500000 ? 0 : 29000);
     }
-  }, [total]);
+  }, [items, total]);
 
   const selectAddress = useCallback((address: SavedAddress) => {
     setSelectedAddressId(address.id);
@@ -144,8 +178,10 @@ export default function Checkout() {
       shipping_phone: address.phone,
       shipping_address: address.address,
     }));
-    // Mặc định cước GHN cơ bản khi chọn địa chỉ lưu
-    setShippingFee(29000);
+    // Reset tọa độ GHN cũ khi chuyển sang địa chỉ đã lưu
+    setToDistrictId(null);
+    setToWardCode(null);
+    setShippingFee(null);
   }, []);
 
   const handleMapSelectAddress = useCallback(async (data: SelectedMapAddress) => {
@@ -177,6 +213,10 @@ export default function Checkout() {
       toast.error('Số điện thoại phải bao gồm đúng 10 chữ số và không chứa ký tự khác.');
       return;
     }
+    if (form.payment_method === 'momo' && exceedsMoMoLimit) {
+      toast.error('Đơn hàng vượt hạn mức thanh toán MoMo (tối đa 50.000.000đ). Vui lòng chọn VietQR hoặc COD.');
+      return;
+    }
 
     const refRecipeId = Number(sessionStorage.getItem('cook_ref_recipe_id')) || undefined;
 
@@ -188,7 +228,6 @@ export default function Checkout() {
           method: 'POST',
           body: JSON.stringify({
             ...form,
-            shipping_fee: effectiveShippingFee,
             to_district_id: toDistrictId,
             to_ward_code: toWardCode,
             delivery_type: 'standard',
@@ -428,16 +467,24 @@ export default function Checkout() {
                     </label>
                     <div className="p-4 rounded-xl border border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-500 shadow-sm">
                       <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Truck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                           <span className="text-sm font-bold text-gray-900 dark:text-white">Tiêu chuẩn (GHN Express)</span>
+                          {integrations?.ghn.sandbox && (
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60">
+                              Sandbox / Demo
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
-                          {shippingFee > 0 ? formatPrice(shippingFee) : '29.000đ'}
+                          {effectiveShippingFee > 0 ? formatPrice(effectiveShippingFee) : 'Miễn phí'}
                         </span>
                       </div>
                       <p className="text-xs text-gray-500 dark:text-slate-400">
                         Giao toàn quốc 2 - 3 ngày bởi GHN Express
+                        {integrations && !integrations.ghn.configured
+                          ? ' · Áp dụng biểu phí vận chuyển nội bộ tiêu chuẩn'
+                          : ''}
                       </p>
                     </div>
                   </div>
@@ -469,9 +516,22 @@ export default function Checkout() {
                     {
                       value: 'momo',
                       label: 'Ví MoMo / ATM / Thẻ quốc tế',
-                      desc: 'Chuyển tiếp đến cổng thanh toán MoMo an toàn sau khi xác nhận đặt hàng',
+                      desc: exceedsMoMoLimit
+                        ? 'Không khả dụng cho đơn vượt 50.000.000đ. Vui lòng chọn Chuyển khoản VietQR hoặc COD.'
+                        : integrations && !integrations.momo.configured
+                        ? 'Cổng MoMo chưa cấu hình đầy đủ biến môi trường trên máy chủ. Bạn có thể chọn VietQR hoặc COD.'
+                        : integrations?.momo.sandbox
+                        ? 'Chế độ MoMo Sandbox / Demo — dùng thẻ test MoMo, không trừ tiền thật.'
+                        : 'Chuyển tiếp đến cổng thanh toán MoMo an toàn sau khi xác nhận đặt hàng',
                       emoji: '📱',
-                      badge: 'MoMo Gateway',
+                      badge: exceedsMoMoLimit
+                        ? 'Vượt hạn mức 50tr'
+                        : integrations && !integrations.momo.configured
+                        ? 'Chưa cấu hình'
+                        : integrations?.momo.sandbox
+                        ? 'Sandbox / Demo'
+                        : 'MoMo Gateway',
+                      disabled: exceedsMoMoLimit,
                     },
                     {
                       value: 'bank_transfer',
@@ -479,6 +539,7 @@ export default function Checkout() {
                       desc: 'Chuyển tiếp đến trang nhận mã QR và cú pháp thanh toán tức thì sau khi tạo đơn',
                       emoji: '🏦',
                       badge: 'VietQR 24/7',
+                      disabled: false,
                     },
                     {
                       value: 'cod',
@@ -486,14 +547,17 @@ export default function Checkout() {
                       desc: 'Thanh toán bằng tiền mặt trực tiếp cho nhân viên giao hàng khi nhận kiện hàng',
                       emoji: '💵',
                       badge: 'Tiền mặt',
+                      disabled: false,
                     },
                   ].map((pm) => (
                     <label
                       key={pm.value}
-                      className={`flex items-start justify-between p-4 rounded-xl border cursor-pointer transition-all ${
-                        form.payment_method === pm.value
-                          ? 'border-amber-400 bg-amber-50/70 dark:bg-amber-900/10 dark:border-amber-500 shadow-sm ring-1 ring-amber-400/30'
-                          : 'border-gray-200 dark:border-slate-700 hover:border-gray-300 dark:hover:border-slate-600'
+                      className={`flex items-start justify-between p-4 rounded-xl border transition-all ${
+                        pm.disabled
+                          ? 'opacity-55 cursor-not-allowed border-gray-200 bg-gray-50 dark:border-slate-700 dark:bg-slate-900/40'
+                          : form.payment_method === pm.value
+                          ? 'cursor-pointer border-amber-400 bg-amber-50/70 dark:bg-amber-900/10 dark:border-amber-500 shadow-sm ring-1 ring-amber-400/30'
+                          : 'cursor-pointer border-gray-200 dark:border-slate-700 hover:border-gray-300 dark:hover:border-slate-600'
                       }`}
                     >
                       <div className="flex items-start gap-3.5">
@@ -501,6 +565,7 @@ export default function Checkout() {
                           type="radio"
                           name="payment"
                           value={pm.value}
+                          disabled={pm.disabled}
                           checked={form.payment_method === pm.value}
                           onChange={set('payment_method')}
                           className="accent-amber-500 mt-1"

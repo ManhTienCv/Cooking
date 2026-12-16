@@ -8,7 +8,7 @@ import helmet from 'helmet';
 import { env } from './env.js';
 import { pool } from './db/pool.js';
 
-import { hashPlainPasswordForAdminStorage } from './lib/adminPassword.js';
+import { ensureAdminIfMissing } from './scripts/db/createAdmin.js';
 
 // Ensure database enums and chat structure are fully updated
 void (async () => {
@@ -33,6 +33,13 @@ void (async () => {
     await pool.query(`ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL`);
     await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS views INT DEFAULT 0`);
     await pool.query(`ALTER TABLE blog_categories ADD COLUMN IF NOT EXISTS description TEXT`);
+    await pool.query(`ALTER TABLE IF EXISTS users ALTER COLUMN avatar_url TYPE TEXT`);
+    await pool.query(`ALTER TABLE IF EXISTS users ALTER COLUMN email_otp TYPE VARCHAR(255)`);
+    await pool.query(`ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS email_otp_attempts INT NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE IF EXISTS recipes ALTER COLUMN image_url TYPE TEXT`);
+    await pool.query(`ALTER TABLE IF EXISTS blog_posts ALTER COLUMN image_url TYPE TEXT`);
+    await pool.query(`ALTER TABLE IF EXISTS products ALTER COLUMN image_url TYPE TEXT`);
+    await pool.query(`ALTER TABLE IF EXISTS product_bundles ALTER COLUMN image_url TYPE TEXT`);
     console.log("[db] Ensured columns successfully!");
   } catch (err) {
     console.error("[db] Failed to ensure columns on users/blog_posts/blog_categories:", err);
@@ -115,51 +122,35 @@ void (async () => {
   }
 
   try {
-    console.log("[db] Ensuring default admin account in quantrivien...");
-    const defaultAdmins = [
-      {
-        email: 'admin@cook.local',
-        password: '123456678',
-        name: 'Super Admin',
-      },
-    ];
+    const adminEmail = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+    const adminPassword = process.env.ADMIN_PASSWORD || '';
+    const adminName = process.env.ADMIN_NAME?.trim() || 'Quản trị viên Hệ thống';
 
-    const customEmail = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
-    if (customEmail && customEmail !== 'admin@cook.local') {
-      defaultAdmins.push({
-        email: customEmail,
-        password: process.env.ADMIN_PASSWORD || 'Manhtien1',
-        name: process.env.ADMIN_NAME?.trim() || 'Quản trị viên Hệ thống',
-      });
-    }
-
-    for (const adm of defaultAdmins) {
-      const hash = await hashPlainPasswordForAdminStorage(adm.password);
-      const adminCheck = await pool.query(
-        'SELECT "MaAD" FROM quantrivien WHERE LOWER("Email") = LOWER($1)',
-        [adm.email]
+    if (!adminEmail || !adminPassword) {
+      console.warn(
+        '[db] Skipping initial admin bootstrap: ADMIN_EMAIL and ADMIN_PASSWORD environment variables are not both set.'
       );
-
-      if ((adminCheck.rowCount ?? 0) === 0) {
-        await pool.query(
-          `INSERT INTO quantrivien ("HoTen", "Email", "MatKhau") VALUES ($1, $2, $3)`,
-          [adm.name, adm.email, hash]
-        );
-        console.log(`[db] Created default admin account: ${adm.email}`);
+    } else if (!adminEmail.includes('@') || adminPassword.length < 8) {
+      console.warn(
+        '[db] Skipping initial admin bootstrap: ADMIN_EMAIL must be valid and ADMIN_PASSWORD must be at least 8 characters.'
+      );
+    } else {
+      const created = await ensureAdminIfMissing(pool, {
+        email: adminEmail,
+        password: adminPassword,
+        fullName: adminName,
+      });
+      if (created) {
+        console.log(`[db] Created initial admin account: ${adminEmail}`);
       } else {
-        await pool.query(
-          `UPDATE quantrivien SET "MatKhau" = $1 WHERE LOWER("Email") = LOWER($2)`,
-          [hash, adm.email]
-        );
-        console.log(`[db] Verified and updated password for admin account: ${adm.email}`);
+        console.log(`[db] Admin account already exists (${adminEmail}); existing password preserved.`);
       }
     }
   } catch (err) {
-    console.error("[db] Failed to ensure default admin in quantrivien:", err);
+    console.error('[db] Failed to bootstrap initial admin in quantrivien:', err);
   }
 })();
 
-import { ensureCsrfToken } from './middleware/csrf.js';
 import { authRouter } from './routes/auth.js';
 import { recipesRouter } from './routes/recipes.js';
 import { blogRouter } from './routes/blog.js';
@@ -222,15 +213,19 @@ app.use(
   })
 );
 
+if (isProduction && env.corsOrigins.length === 0) {
+  console.warn(
+    '[cors] WARNING: CORS_ORIGIN is empty in production. Set CORS_ORIGIN (e.g. https://cooking-lemon.vercel.app) to allow browser requests.'
+  );
+}
+
 app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      if (env.corsOrigins.includes(origin)) return callback(null, true);
-      if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
-        return callback(null, true);
-      }
-      if (/^https:\/\/([a-zA-Z0-9_-]+\.)*vercel\.app$/.test(origin)) {
+      const normalizedOrigin = origin.replace(/\/+$/, '');
+      if (env.corsOrigins.includes(normalizedOrigin)) return callback(null, true);
+      if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)) {
         return callback(null, true);
       }
       return callback(null, false);
@@ -239,9 +234,9 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-app.use(ensureCsrfToken);
+const bodyLimit = process.env.JSON_BODY_LIMIT?.trim() || '10mb';
+app.use(express.json({ limit: bodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: bodyLimit }));
 
 app.get('/api/healthz', (_req, res) => {
   res.json({ ok: true, service: 'cookapp-server' });

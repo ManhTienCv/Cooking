@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { Clock, User, Eye, ArrowLeft, Bookmark, BookmarkCheck, ChefHat, Lock } from 'lucide-react';
+import { Clock, User, Eye, ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, ChefHat, ShoppingBag, Star } from 'lucide-react';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { apiFetch, apiJson } from '../../lib/api';
 import ImageWithFallback from '../../lib/ImageWithFallback';
@@ -20,6 +20,11 @@ interface RecipeRow {
   instructions?: string | null;
   difficulty?: string | null;
   cooking_time?: number | null;
+  servings?: number | null;
+  calories?: number | string | null;
+  protein?: number | string | null;
+  carbs?: number | string | null;
+  fat?: number | string | null;
   views?: number | null;
   image_url?: string | null;
   category_name?: string | null;
@@ -27,6 +32,23 @@ interface RecipeRow {
   author_name?: string | null;
   author_avatar?: string | null;
   created_at?: string | null;
+}
+
+interface RecommendedProduct {
+  id: number;
+  product_id?: number;
+  name: string;
+  slug: string;
+  price: number;
+  sale_price?: number | null;
+  main_image?: string | null;
+  image_url?: string | null;
+  usage_note?: string | null;
+  rating?: number | null;
+}
+
+function formatPriceVnd(value: number): string {
+  return `${Math.round(Number(value) || 0).toLocaleString('vi-VN')}đ`;
 }
 
 function splitLines(text: string | null | undefined): string[] {
@@ -45,8 +67,10 @@ export default function RecipeDetail() {
   const [isSaved, setIsSaved] = useState(false);
   const [recipe, setRecipe] = useState<RecipeRow | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [shopProducts, setShopProducts] = useState<RecommendedProduct[]>([]);
+  const [shopReason, setShopReason] = useState<string>('');
 
   // Ingredient checklist
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
@@ -58,27 +82,78 @@ export default function RecipeDetail() {
     if (!id) return;
     setIsLoading(true);
 
-    // Check auth
-    try {
-      const me = await apiJson<{ authenticated: boolean; user?: { id: number } }>('/api/auth/me');
-      setIsAuthenticated(Boolean(me.authenticated));
-      if (!me.authenticated) { setIsLoading(false); return; }
-    } catch {
+    const [meResult, recipeResult] = await Promise.allSettled([
+      apiJson<{ authenticated: boolean; user?: { id: number } }>('/api/auth/me'),
+      apiJson<{ recipe: RecipeRow; isSaved?: boolean }>(`/api/recipes/${id}`),
+    ]);
+
+    if (meResult.status === 'fulfilled') {
+      setIsAuthenticated(Boolean(meResult.value.authenticated));
+    } else {
       setIsAuthenticated(false);
-      setIsLoading(false);
-      return;
     }
 
-    try {
-      const data = await apiJson<{ recipe: RecipeRow; isSaved?: boolean }>(`/api/recipes/${id}`);
-      setRecipe(data.recipe);
-      setIsSaved(Boolean(data.isSaved));
-      void apiFetch(`/api/recipes/${id}/view`, { method: 'POST' });
-    } catch { setRecipe(null); }
-    finally { setIsLoading(false); }
+    if (recipeResult.status === 'fulfilled' && recipeResult.value.recipe) {
+      setRecipe(recipeResult.value.recipe);
+      setIsSaved(Boolean(recipeResult.value.isSaved));
+      void apiFetch(`/api/recipes/${id}/view`, { method: 'POST' }).catch(() => {});
+    } else {
+      setRecipe(null);
+      setIsSaved(false);
+    }
+
+    setIsLoading(false);
   }, [id]);
 
   useEffect(() => { void loadRecipe(); }, [loadRecipe]);
+
+  // Tải sản phẩm gắn thẻ cho công thức (ưu tiên tagged-products, fallback gợi ý AI từ KitchenCook)
+  useEffect(() => {
+    if (!recipe?.id) {
+      setShopProducts([]);
+      setShopReason('');
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const tagged = await apiJson<{ products?: RecommendedProduct[] }>(`/api/recipes/${recipe.id}/tagged-products`);
+        if (!cancelled && Array.isArray(tagged.products) && tagged.products.length > 0) {
+          setShopProducts(tagged.products.slice(0, 4));
+          setShopReason('Dụng cụ & nguyên liệu được gắn trực tiếp cho công thức này');
+          return;
+        }
+      } catch {
+        // Fallback sang gợi ý tự động
+      }
+
+      try {
+        const params = new URLSearchParams({
+          recipe_title: recipe.title,
+          ingredients: (recipe.ingredients ?? '').slice(0, 400),
+          context: 'recipe_detail',
+        });
+        const rec = await apiJson<{ recommendations?: RecommendedProduct[]; reason?: string }>(
+          `/api/marketplace/smart/recommend?${params.toString()}`
+        );
+        if (!cancelled && Array.isArray(rec.recommendations) && rec.recommendations.length > 0) {
+          setShopProducts(rec.recommendations.slice(0, 4));
+          setShopReason(rec.reason || 'Gợi ý dụng cụ bếp & nguyên liệu từ KitchenCook');
+          return;
+        }
+      } catch {
+        // Fallback về RecipeToKitchenBanner bên dưới
+      }
+
+      if (!cancelled) {
+        setShopProducts([]);
+        setShopReason('');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [recipe?.id, recipe?.title, recipe?.ingredients]);
 
   useEffect(() => {
     if (recipe?.title) {
@@ -116,12 +191,22 @@ export default function RecipeDetail() {
 
   const handleSaveToggle = async () => {
     if (!recipe?.id) return;
+    if (!isAuthenticated) {
+      setIsAuthOpen(true);
+      return;
+    }
     try {
       const data = await apiJson<{ saved: boolean }>('/api/recipes/toggle-save', {
         method: 'POST', body: JSON.stringify({ id: recipe.id }),
       });
       setIsSaved(data.saved);
-    } catch { /* 401 or network */ }
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        setIsAuthenticated(false);
+        setIsAuthOpen(true);
+      }
+    }
   };
 
   const getDiffBadge = (d: string) => {
@@ -155,22 +240,6 @@ export default function RecipeDetail() {
     );
   }
 
-  // Auth gate — must login to view recipe details
-  if (isAuthenticated === false) {
-    return (
-      <main className="min-h-screen pt-16 pb-20 bg-gradient-to-br from-gray-50 to-white dark:from-slate-950 dark:to-slate-900 flex flex-col items-center justify-center text-center">
-        <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-10 max-w-md mx-auto border border-gray-100 dark:border-slate-700">
-          <Lock className="h-16 w-16 text-amber-500 mx-auto mb-4" />
-          <h2 className="text-2xl font-bold text-black dark:text-white mb-2">Cần đăng nhập</h2>
-          <p className="text-gray-500 dark:text-gray-400 mb-6">Bạn cần đăng nhập để xem chi tiết công thức nấu ăn.</p>
-          <button onClick={() => setIsAuthOpen(true)} className="bg-black dark:bg-white text-white dark:text-black px-8 py-3 rounded-full hover:opacity-80 transition-opacity font-semibold mb-3 w-full">Đăng nhập</button>
-          <Link to="/recipes" className="text-sm text-gray-500 hover:text-black dark:hover:text-white transition-colors">← Quay lại danh sách</Link>
-        </div>
-        <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
-      </main>
-    );
-  }
-
   if (!recipe) {
     return (
       <main className="min-h-screen pt-16 pb-20 bg-gradient-to-br from-gray-50 to-white dark:from-slate-950 dark:to-slate-900 flex flex-col items-center justify-center text-center">
@@ -189,18 +258,17 @@ export default function RecipeDetail() {
   const instructionLines = splitLines(recipe.instructions);
   const ingredientLines = splitLines(recipe.ingredients);
 
-  // Mock nutrition (could come from API in the future)
   const nutrition = {
-    calories: 350 + (recipe.cooking_time ?? 0) * 3,
-    protein: 18 + Math.floor(ingredientLines.length * 1.5),
-    carbs: 42 + Math.floor(ingredientLines.length * 2),
-    fat: 12 + Math.floor(ingredientLines.length),
+    calories: recipe.calories,
+    protein: recipe.protein,
+    carbs: recipe.carbs,
+    fat: recipe.fat,
   };
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-gray-50 to-white dark:from-slate-950 dark:to-slate-900 transition-colors duration-300">
 
-      {/* â”€â”€ Hero Banner â”€â”€ */}
+      {/* ── Hero Banner ── */}
       <div className="relative h-[28rem] md:h-[32rem] overflow-hidden">
         <ImageWithFallback src={recipe.image_url || '/assets/images/vietnam1.jpg'} alt={recipe.title} className="block w-full h-full object-cover scale-105 hover:scale-100 transition-transform duration-[3000ms]" />
         <div className="absolute inset-0 pointer-events-none">
@@ -241,7 +309,7 @@ export default function RecipeDetail() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
 
-          {/* â”€â”€ Main column â”€â”€ */}
+          {/* ── Main column ── */}
           <div className="lg:col-span-2 space-y-8">
 
             {/* Description */}
@@ -266,7 +334,7 @@ export default function RecipeDetail() {
           {/* ── Sidebar ── */}
           <div className="space-y-6">
 
-            <NutritionBox nutrition={nutrition} />
+            <NutritionBox nutrition={nutrition} servings={recipe.servings} />
 
             <IngredientList
               ingredients={ingredientLines}
@@ -322,11 +390,105 @@ export default function RecipeDetail() {
           </div>
         </div>
 
-        {/* Cross-Promotion: Đề xuất sắm đồ bếp xịn tại KitchenCook */}
+        {/* Cross-Promotion: Recipe -> Shop (tagged products / gợi ý KitchenCook) */}
         <div className="mt-12">
-          <RecipeToKitchenBanner />
+          {shopProducts.length > 0 ? (
+            <Reveal y={18}>
+              <section className="rounded-3xl bg-[#FAF7F2] dark:bg-slate-800/90 border border-stone-200 dark:border-slate-700 p-6 sm:p-8 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+                  <div>
+                    <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1.5">
+                      <ShoppingBag className="w-4 h-4" />
+                      KitchenCook Store
+                    </div>
+                    <h2 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
+                      Dụng cụ &amp; nguyên liệu cho món này
+                    </h2>
+                    {shopReason && (
+                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{shopReason}</p>
+                    )}
+                  </div>
+                  <Link
+                    to="/shop"
+                    className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white hover:text-amber-600 dark:hover:text-amber-400 transition-colors shrink-0"
+                  >
+                    Xem thêm tại KitchenCook
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {shopProducts.map((product) => {
+                    const effectivePrice =
+                      product.sale_price != null && Number(product.sale_price) > 0 && Number(product.sale_price) < Number(product.price)
+                        ? Number(product.sale_price)
+                        : Number(product.price);
+                    const hasDiscount = effectivePrice < Number(product.price);
+                    const productImage = product.main_image || product.image_url || '/assets/images/vietnam1.jpg';
+
+                    return (
+                      <Link
+                        key={product.product_id ?? product.id}
+                        to={`/shop/${product.slug}`}
+                        onClick={() => {
+                          try {
+                            sessionStorage.setItem('cook_ref_recipe_id', String(recipe.id));
+                          } catch {
+                            // Ignore storage error in private mode
+                          }
+                        }}
+                        className="group bg-white dark:bg-slate-900/70 rounded-2xl border border-stone-200/80 dark:border-slate-700 overflow-hidden hover:shadow-md transition-all flex flex-col"
+                      >
+                        <div className="aspect-[4/3] bg-stone-100 dark:bg-slate-800 overflow-hidden">
+                          <ImageWithFallback
+                            src={productImage}
+                            alt={product.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                        <div className="p-4 flex flex-col flex-1 justify-between gap-2">
+                          <div>
+                            <h3 className="font-semibold text-sm text-slate-900 dark:text-white line-clamp-2 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                              {product.name}
+                            </h3>
+                            {product.usage_note && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
+                                {product.usage_note}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-slate-800">
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                {formatPriceVnd(effectivePrice)}
+                              </span>
+                              {hasDiscount && (
+                                <span className="text-xs text-slate-400 line-through">
+                                  {formatPriceVnd(product.price)}
+                                </span>
+                              )}
+                            </div>
+                            {product.rating != null && Number(product.rating) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-xs font-medium text-amber-500">
+                                <Star className="w-3.5 h-3.5 fill-current" />
+                                {Number(product.rating).toFixed(1)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </section>
+            </Reveal>
+          ) : (
+            <RecipeToKitchenBanner />
+          )}
         </div>
       </div>
+
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </main>
   );
 }

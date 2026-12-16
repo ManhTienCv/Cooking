@@ -227,21 +227,6 @@ export interface BundleItem {
 
 /* ── Input DTOs ─────────────────────────────────────────── */
 
-export interface CreateProductInput {
-  name: string;
-  description: string | null;
-  price: number;
-  sale_price: number | null;
-  image_url: string | null;
-  images: string[];
-  product_type: ProductType;
-  category_id: number;
-  specs: Record<string, string>;
-  stock: number;
-  unit: string;
-  recipe_id: number | null;
-}
-
 export interface CreateOrderInput {
   shipping_name: string;
   shipping_phone: string;

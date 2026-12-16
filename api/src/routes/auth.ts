@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { ensureCsrfToken, requireCsrf } from '../middleware/csrf.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import {
+  authEmailChangeRateLimit,
   authForgotPasswordRateLimit,
   authLoginRateLimit,
   authRegisterOtpRateLimit,
   authRegisterRateLimit,
+  authResetPasswordRateLimit,
 } from '../middleware/rateLimits.js';
 import { logAuthLogin } from '../lib/auditLog.js';
 import * as authService from '../services/authService.js';
@@ -32,9 +34,7 @@ const sessionCookieOptions = {
   secure: usesCrossSiteHttpsCookies,
 } as const;
 
-authRouter.use(ensureCsrfToken);
-
-authRouter.get('/csrf', (req, res) => {
+authRouter.get('/csrf', ensureCsrfToken, (req, res) => {
   res.json({ csrfToken: req.session.csrfToken });
 });
 
@@ -163,7 +163,7 @@ authRouter.post('/forgot-password', authForgotPasswordRateLimit, requireCsrf, as
   res.json(result);
 }));
 
-authRouter.post('/reset-password', requireCsrf, asyncHandler(async (req, res) => {
+authRouter.post('/reset-password', authResetPasswordRateLimit, requireCsrf, asyncHandler(async (req, res) => {
   const result = await authService.resetPassword(req.body);
   res.json(result);
 }));
@@ -179,12 +179,12 @@ authRouter.post('/avatar', requireAuth, requireCsrf, asyncHandler(async (req, re
 }));
 
 
-authRouter.post('/email/request-otp', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
+authRouter.post('/email/request-otp', requireAuth, authEmailChangeRateLimit, requireCsrf, asyncHandler(async (req, res) => {
   const result = await authService.requestEmailChangeOtp(req.session.userId!, req.body);
   res.json(result);
 }));
 
-authRouter.post('/email/verify', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
+authRouter.post('/email/verify', requireAuth, authEmailChangeRateLimit, requireCsrf, asyncHandler(async (req, res) => {
   const result = await authService.verifyEmailChangeOtp(req.session.userId!, req.body);
   res.json(result);
 }));

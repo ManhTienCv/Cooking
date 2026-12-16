@@ -53,7 +53,7 @@ export default function Shop() {
       {/* 2. Giá trị cốt lõi súc tích KitchenCook */}
       <KitchenCookIntro />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-16">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-24 space-y-16">
         {/* 3. Bộ Sưu Tập Đồ Bếp Nổi Bật */}
         <section className="space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-stone-200/80 dark:border-slate-800 pb-4">

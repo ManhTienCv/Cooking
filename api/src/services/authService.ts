@@ -126,8 +126,11 @@ async function verifyRecaptchaIfConfigured(
   action: string,
   message = 'Xác minh reCAPTCHA thất bại.'
 ): Promise<void> {
-  if (req.headers['x-test-bypass'] === 'true' || process.env.NODE_ENV === 'test') return;
+  if (process.env.NODE_ENV === 'test') return;
   if (!env.recaptchaSecretKey) return;
+  if (!token || !token.trim()) {
+    throw httpError(400, message, { captchaRequired: true });
+  }
   const ok = await verifyRecaptchaV3(env.recaptchaSecretKey, token, action, env.recaptchaMinScore, remoteIp(req));
   if (!ok) {
     throw httpError(400, message, { captchaRequired: true });
@@ -170,9 +173,8 @@ export async function getCurrentUser(userId: number): Promise<{ authenticated: b
 // Xác thực đăng nhập người dùng bằng Email và Mật khẩu (dùng bcrypt), hỗ trợ kiểm tra chống brute-force/spam bằng reCAPTCHA v3
 export async function login(req: Request) {
   const payload = parsePayload(loginSchema, req.body);
-  const needCaptcha = Boolean(env.recaptchaSecretKey && captchaRequiredAfterFailures('user', req));
 
-  if (needCaptcha) {
+  if (env.recaptchaSecretKey) {
     await verifyRecaptchaIfConfigured(req, payload.recaptchaToken, 'login', 'Vui lòng hoàn thành xác minh reCAPTCHA.');
   }
 
@@ -180,7 +182,7 @@ export async function login(req: Request) {
     id: number;
     full_name: string;
     email: string;
-    password_hash: string;
+    password_hash: string | null;
     avatar_url: string | null;
     bio: string | null;
   }>(
@@ -188,7 +190,21 @@ export async function login(req: Request) {
     [payload.email]
   );
   const row = r.rows[0];
-  if (!row || !(await bcrypt.compare(payload.password, row.password_hash))) {
+  if (!row) {
+    recordLoginFailure('user', req);
+    logAuthLogin('user', { success: false, email: payload.email, req });
+    const captchaNow = Boolean(env.recaptchaSecretKey && captchaRequiredAfterFailures('user', req));
+    throw httpError(401, 'Email hoặc mật khẩu không đúng.', { captchaRequired: captchaNow });
+  }
+
+  if (!row.password_hash) {
+    throw httpError(
+      400,
+      'Tài khoản này được đăng ký bằng Google và chưa đặt mật khẩu. Vui lòng đăng nhập bằng Google hoặc dùng tính năng Quên mật khẩu để tạo mật khẩu mới.'
+    );
+  }
+
+  if (!(await bcrypt.compare(payload.password, row.password_hash))) {
     recordLoginFailure('user', req);
     logAuthLogin('user', { success: false, email: payload.email, req });
     const captchaNow = Boolean(env.recaptchaSecretKey && captchaRequiredAfterFailures('user', req));
@@ -248,7 +264,31 @@ export async function loginWithGoogle(
   let googleId: string | null = null;
 
   if (accessToken) {
-    // Xác thực access token và lấy thông tin user từ Google Userinfo endpoint
+    // 1. Xác thực audience/client_id của access_token qua Google tokeninfo endpoint
+    if (env.googleClientId) {
+      let tokenInfo: GoogleTokenInfo;
+      try {
+        const tiResp = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { method: 'GET', signal: AbortSignal.timeout(10_000) }
+        );
+        if (!tiResp.ok) {
+          throw httpError(401, 'Mã truy cập Google không hợp lệ hoặc đã hết hạn.');
+        }
+        tokenInfo = (await tiResp.json()) as GoogleTokenInfo;
+      } catch (err: any) {
+        if (err.status) throw err;
+        throw httpError(503, 'Không thể kết nối đến máy chủ xác thực của Google.');
+      }
+
+      const tokenAudience = tokenInfo.aud || tokenInfo.azp || '';
+      if (!tokenAudience || tokenAudience !== env.googleClientId) {
+        console.warn(`[GoogleAuth] Access token audience mismatch. Expected: ${env.googleClientId}, Got: ${tokenAudience}`);
+        throw httpError(401, 'Mã truy cập Google không thuộc về ứng dụng này.');
+      }
+    }
+
+    // 2. Lấy thông tin user từ Google Userinfo endpoint
     const userinfoUrl = 'https://www.googleapis.com/oauth2/v3/userinfo';
     let info: {
       sub?: string;
@@ -260,6 +300,7 @@ export async function loginWithGoogle(
     try {
       const resp = await fetch(userinfoUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) {
         throw httpError(401, 'Mã truy cập Google không hợp lệ hoặc đã hết hạn.');
@@ -283,7 +324,7 @@ export async function loginWithGoogle(
     const tokenInfoUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`;
     let info: GoogleTokenInfo;
     try {
-      const resp = await fetch(tokenInfoUrl, { method: 'GET' });
+      const resp = await fetch(tokenInfoUrl, { method: 'GET', signal: AbortSignal.timeout(10_000) });
       if (!resp.ok) {
         const errText = await resp.text();
         console.warn('[GoogleAuth] Xác thực token thất bại từ Google:', errText);
@@ -302,11 +343,9 @@ export async function loginWithGoogle(
       throw httpError(400, 'Email Google chưa được xác thực.');
     }
 
-    if (env.googleClientId && info.aud && info.aud !== env.googleClientId) {
+    if (env.googleClientId && info.aud !== env.googleClientId) {
       console.warn(`[GoogleAuth] Audience không khớp. Mong đợi: ${env.googleClientId}, Nhận được: ${info.aud}`);
-      if (env.nodeEnv === 'production') {
-        throw httpError(401, 'Mã xác thực Google không thuộc về ứng dụng này.');
-      }
+      throw httpError(401, 'Mã xác thực Google không thuộc về ứng dụng này.');
     }
 
     googleId = info.sub || null;
@@ -507,6 +546,7 @@ export async function requestRegisterOtp(req: Request) {
 export async function verifyRegisterOtp(body: unknown) {
   const payload = parsePayload(otpVerifySchema, body);
   const client = await pool.connect();
+  let txClosed = false;
 
   try {
     await client.query('BEGIN');
@@ -520,11 +560,15 @@ export async function verifyRegisterOtp(body: unknown) {
 
     if (row.expires_at < new Date()) {
       await client.query('DELETE FROM pending_registrations WHERE email = $1', [payload.email]);
+      await client.query('COMMIT');
+      txClosed = true;
       throw httpError(400, 'Mã OTP đã hết hạn. Vui lòng đăng ký lại.');
     }
 
     if (row.attempt_count >= OTP_MAX_ATTEMPTS) {
       await client.query('DELETE FROM pending_registrations WHERE email = $1', [payload.email]);
+      await client.query('COMMIT');
+      txClosed = true;
       throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
     }
 
@@ -533,12 +577,16 @@ export async function verifyRegisterOtp(body: unknown) {
       const nextAttempts = row.attempt_count + 1;
       if (nextAttempts >= OTP_MAX_ATTEMPTS) {
         await client.query('DELETE FROM pending_registrations WHERE email = $1', [payload.email]);
+        await client.query('COMMIT');
+        txClosed = true;
         throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
       }
       await client.query('UPDATE pending_registrations SET attempt_count = $1, updated_at = CURRENT_TIMESTAMP WHERE email = $2', [
         nextAttempts,
         payload.email,
       ]);
+      await client.query('COMMIT');
+      txClosed = true;
       throw httpError(401, `Mã OTP không chính xác. Bạn còn lại ${OTP_MAX_ATTEMPTS - nextAttempts} lần thử.`);
     }
 
@@ -549,6 +597,7 @@ export async function verifyRegisterOtp(body: unknown) {
       [row.full_name, payload.email, row.password_hash]
     );
     await client.query('COMMIT');
+    txClosed = true;
 
     const insertId = Number(ins.rows[0]?.id);
     return {
@@ -562,7 +611,9 @@ export async function verifyRegisterOtp(body: unknown) {
       },
     };
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (!txClosed) {
+      await client.query('ROLLBACK');
+    }
     throw err;
   } finally {
     client.release();
@@ -593,54 +644,79 @@ export async function forgotPassword(req: Request) {
   return { success: true, message: 'Nếu email tồn tại, mã OTP đã được gửi.' };
 }
 
-// Xác thực mã OTP reset mật khẩu và tiến hành cập nhật mật khẩu mới của người dùng
+// Xác thực mã OTP reset mật khẩu và tiến hành cập nhật mật khẩu mới của người dùng (dùng transaction + FOR UPDATE)
 export async function resetPassword(body: unknown) {
   const payload = parsePayload(resetPasswordSchema, body);
+  const client = await pool.connect();
+  let txClosed = false;
 
-  const r = await pool.query<PasswordResetRow>(
-    'SELECT id, reset_token, reset_token_expiry, reset_token_attempts FROM users WHERE email = $1 LIMIT 1',
-    [payload.email]
-  );
-  const row = r.rows[0];
+  try {
+    await client.query('BEGIN');
+    const r = await client.query<PasswordResetRow>(
+      'SELECT id, reset_token, reset_token_expiry, reset_token_attempts FROM users WHERE email = $1 FOR UPDATE',
+      [payload.email]
+    );
+    const row = r.rows[0];
 
-  if (!row?.reset_token || !row.reset_token_expiry) {
-    throw httpError(400, 'Không có yêu cầu đặt lại mật khẩu nào đang hoạt động.');
-  }
+    if (!row?.reset_token || !row.reset_token_expiry) {
+      throw httpError(400, 'Không có yêu cầu đặt lại mật khẩu nào đang hoạt động.');
+    }
 
-  if (row.reset_token_expiry < new Date()) {
-    await pool.query('UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1', [
-      row.id,
-    ]);
-    throw httpError(400, 'Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới.');
-  }
+    if (row.reset_token_expiry < new Date()) {
+      await client.query(
+        'UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1',
+        [row.id]
+      );
+      await client.query('COMMIT');
+      txClosed = true;
+      throw httpError(400, 'Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới.');
+    }
 
-  if (row.reset_token_attempts >= OTP_MAX_ATTEMPTS) {
-    await pool.query('UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1', [
-      row.id,
-    ]);
-    throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
-  }
-
-  const otpOk = await bcrypt.compare(payload.otp, row.reset_token);
-  if (!otpOk) {
-    const nextAttempts = row.reset_token_attempts + 1;
-    if (nextAttempts >= OTP_MAX_ATTEMPTS) {
-      await pool.query('UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1', [
-        row.id,
-      ]);
+    if (row.reset_token_attempts >= OTP_MAX_ATTEMPTS) {
+      await client.query(
+        'UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1',
+        [row.id]
+      );
+      await client.query('COMMIT');
+      txClosed = true;
       throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
     }
-    await pool.query('UPDATE users SET reset_token_attempts = $1 WHERE id = $2', [nextAttempts, row.id]);
-    throw httpError(401, `Mã OTP không chính xác. Bạn còn lại ${OTP_MAX_ATTEMPTS - nextAttempts} lần thử.`);
+
+    const otpOk = await bcrypt.compare(payload.otp, row.reset_token);
+    if (!otpOk) {
+      const nextAttempts = row.reset_token_attempts + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        await client.query(
+          'UPDATE users SET reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0 WHERE id = $1',
+          [row.id]
+        );
+        await client.query('COMMIT');
+        txClosed = true;
+        throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
+      }
+      await client.query('UPDATE users SET reset_token_attempts = $1 WHERE id = $2', [nextAttempts, row.id]);
+      await client.query('COMMIT');
+      txClosed = true;
+      throw httpError(401, `Mã OTP không chính xác. Bạn còn lại ${OTP_MAX_ATTEMPTS - nextAttempts} lần thử.`);
+    }
+
+    const hash = await bcrypt.hash(payload.new_password, BCRYPT_COST);
+    await client.query(
+      'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      [hash, row.id]
+    );
+    await client.query('COMMIT');
+    txClosed = true;
+
+    return { success: true, message: 'Đặt lại mật khẩu thành công. Bạn có thể đăng nhập ngay.' };
+  } catch (err) {
+    if (!txClosed) {
+      await client.query('ROLLBACK');
+    }
+    throw err;
+  } finally {
+    client.release();
   }
-
-  const hash = await bcrypt.hash(payload.new_password, BCRYPT_COST);
-  await pool.query(
-    'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expiry = NULL, reset_token_attempts = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
-    [hash, row.id]
-  );
-
-  return { success: true, message: 'Đặt lại mật khẩu thành công. Bạn có thể đăng nhập ngay.' };
 }
 
 // Cập nhật các thông tin cơ bản trong hồ sơ cá nhân (họ tên, tiểu sử bio) của người dùng
@@ -672,16 +748,17 @@ export async function requestEmailChangeOtp(userId: number, body: unknown) {
   if (existing.rows.length > 0) throw httpError(409, 'Email đã được sử dụng.');
 
   const otp = generateOtp();
+  const otpHash = hashOtp(newEmail, otp);
   const exp = new Date(Date.now() + OTP_EXPIRY_MS);
   await pool.query(
-    'UPDATE users SET pending_email = $1, email_otp = $2, email_otp_expiry = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4',
-    [newEmail, otp, exp, userId]
+    'UPDATE users SET pending_email = $1, email_otp = $2, email_otp_expiry = $3, email_otp_attempts = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $4',
+    [newEmail, otpHash, exp, userId]
   );
 
   const sent = await sendOtpEmail(newEmail, otp, 'email_change');
   if (!sent) {
     await pool.query(
-      'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL WHERE id = $1',
+      'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, email_otp_attempts = 0 WHERE id = $1',
       [userId]
     );
     throw httpError(503, 'Không gửi được email OTP.');
@@ -690,58 +767,112 @@ export async function requestEmailChangeOtp(userId: number, body: unknown) {
   return { success: true, message: 'Mã OTP đã được gửi tới email mới.' };
 }
 
-// Xác thực mã OTP đổi email, nếu khớp sẽ cập nhật địa chỉ email chính thức mới của người dùng trong hệ thống
+// Xác thực mã OTP đổi email (dùng transaction + FOR UPDATE + giới hạn 5 lần nhập sai)
 export async function verifyEmailChangeOtp(userId: number, body: unknown) {
   const payload = parsePayload(emailChangeVerifySchema, body);
   const otp = payload.otp.trim();
+  const client = await pool.connect();
+  let txClosed = false;
 
-  const r = await pool.query<{
-    email: string;
-    pending_email: string | null;
-    email_otp: string | null;
-    email_otp_expiry: Date | null;
-  }>(
-    'SELECT email, pending_email, email_otp, email_otp_expiry FROM users WHERE id = $1',
-    [userId]
-  );
-  const row = r.rows[0];
-  if (!row) throw httpError(404, 'Không tìm thấy người dùng.');
-  if (!row.pending_email || !row.email_otp || !row.email_otp_expiry) {
-    throw httpError(400, 'Không có yêu cầu đổi email nào.');
-  }
-  if (row.email_otp_expiry < new Date()) {
-    await pool.query(
-      'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL WHERE id = $1',
+  try {
+    await client.query('BEGIN');
+    const r = await client.query<{
+      email: string;
+      pending_email: string | null;
+      email_otp: string | null;
+      email_otp_expiry: Date | null;
+      email_otp_attempts: number;
+    }>(
+      'SELECT email, pending_email, email_otp, email_otp_expiry, COALESCE(email_otp_attempts, 0) AS email_otp_attempts FROM users WHERE id = $1 FOR UPDATE',
       [userId]
     );
-    throw httpError(400, 'OTP đã hết hạn. Vui lòng gửi lại mã.');
-  }
-  if (row.email_otp !== otp) {
-    throw httpError(401, 'OTP không đúng.');
-  }
+    const row = r.rows[0];
+    if (!row) throw httpError(404, 'Không tìm thấy người dùng.');
+    if (!row.pending_email || !row.email_otp || !row.email_otp_expiry) {
+      throw httpError(400, 'Không có yêu cầu đổi email nào.');
+    }
 
-  const existing = await pool.query<{ id: number }>('SELECT id FROM users WHERE email = $1 LIMIT 1', [row.pending_email]);
-  if (existing.rows.length > 0 && existing.rows[0].id !== userId) {
-    throw httpError(409, 'Email đã được sử dụng.');
+    if (row.email_otp_expiry < new Date()) {
+      await client.query(
+        'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, email_otp_attempts = 0 WHERE id = $1',
+        [userId]
+      );
+      await client.query('COMMIT');
+      txClosed = true;
+      throw httpError(400, 'OTP đã hết hạn. Vui lòng gửi lại mã.');
+    }
+
+    if (row.email_otp_attempts >= OTP_MAX_ATTEMPTS) {
+      await client.query(
+        'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, email_otp_attempts = 0 WHERE id = $1',
+        [userId]
+      );
+      await client.query('COMMIT');
+      txClosed = true;
+      throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
+    }
+
+    const otpOk = await verifyOtpHash(row.pending_email, otp, row.email_otp);
+    if (!otpOk) {
+      const nextAttempts = row.email_otp_attempts + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        await client.query(
+          'UPDATE users SET pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, email_otp_attempts = 0 WHERE id = $1',
+          [userId]
+        );
+        await client.query('COMMIT');
+        txClosed = true;
+        throw httpError(429, 'Nhập sai OTP quá nhiều lần. Vui lòng yêu cầu mã mới.');
+      }
+      await client.query('UPDATE users SET email_otp_attempts = $1 WHERE id = $2', [nextAttempts, userId]);
+      await client.query('COMMIT');
+      txClosed = true;
+      throw httpError(401, `OTP không đúng. Bạn còn lại ${OTP_MAX_ATTEMPTS - nextAttempts} lần thử.`);
+    }
+
+    const existing = await client.query<{ id: number }>(
+      'SELECT id FROM users WHERE email = $1 LIMIT 1',
+      [row.pending_email]
+    );
+    if (existing.rows.length > 0 && existing.rows[0].id !== userId) {
+      throw httpError(409, 'Email đã được sử dụng.');
+    }
+
+    const updated = await client.query<Pick<User, 'id' | 'full_name' | 'email' | 'avatar_url' | 'bio'>>(
+      'UPDATE users SET email = $1, pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, email_otp_attempts = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id, full_name, email, avatar_url, bio',
+      [row.pending_email, userId]
+    );
+    await client.query('COMMIT');
+    txClosed = true;
+
+    const user = updated.rows[0];
+    if (!user) throw httpError(404, 'Không tìm thấy người dùng.');
+
+    return { success: true, message: 'Đổi email thành công.', user };
+  } catch (err) {
+    if (!txClosed) {
+      await client.query('ROLLBACK');
+    }
+    throw err;
+  } finally {
+    client.release();
   }
-
-  const updated = await pool.query<Pick<User, 'id' | 'full_name' | 'email' | 'avatar_url' | 'bio'>>(
-    'UPDATE users SET email = $1, pending_email = NULL, email_otp = NULL, email_otp_expiry = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id, full_name, email, avatar_url, bio',
-    [row.pending_email, userId]
-  );
-  const user = updated.rows[0];
-  if (!user) throw httpError(404, 'Không tìm thấy người dùng.');
-
-  return { success: true, message: 'Đổi email thành công.', user };
 }
 
 // Thay đổi mật khẩu khi người dùng đang đăng nhập (yêu cầu xác thực mật khẩu hiện tại trước khi đổi)
 export async function changePassword(userId: number, body: unknown) {
   const payload = parsePayload(changePasswordSchema, body);
 
-  const r = await pool.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [userId]);
+  const r = await pool.query<{ password_hash: string | null }>('SELECT password_hash FROM users WHERE id = $1', [userId]);
   if (r.rows.length === 0) throw httpError(404, 'Không tìm thấy người dùng.');
   const row = r.rows[0];
+
+  if (!row.password_hash) {
+    throw httpError(
+      400,
+      'Tài khoản đăng nhập bằng Google chưa có mật khẩu. Vui lòng sử dụng chức năng Quên mật khẩu để tạo mật khẩu mới.'
+    );
+  }
 
   const currentMatch = await bcrypt.compare(payload.current_password, row.password_hash);
   if (!currentMatch) throw httpError(401, 'Mật khẩu hiện tại không chính xác.');
@@ -761,7 +892,7 @@ export async function updateAvatar(userId: number, body: unknown) {
     body
   );
 
-  const avatarUrl = processImageBase64(payload.avatar_data);
+  const avatarUrl = await processImageBase64(payload.avatar_data, { folder: 'avatars' });
   if (!avatarUrl) throw httpError(400, 'Không thể xử lý ảnh đại diện.');
 
   const r = await pool.query<Pick<User, 'id' | 'full_name' | 'email' | 'avatar_url' | 'bio'>>(

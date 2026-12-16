@@ -1,9 +1,9 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChefHat, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { hasRecaptchaSiteKey } from '../../lib/recaptchaSiteKey';
-import { apiFetch, resetCsrfCache } from '../../lib/api';
+import { apiFetch, resetCsrfCache, setAdminToken } from '../../lib/api';
 import { executeRecaptchaV3 } from '../../lib/recaptchaV3';
 
 export default function AdminLogin() {
@@ -12,12 +12,6 @@ export default function AdminLogin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
-
-  useEffect(() => {
-    if (localStorage.getItem('demo_admin_logged_in') === 'true') {
-      navigate('/admin/dashboard', { replace: true });
-    }
-  }, [navigate]);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -40,37 +34,21 @@ export default function AdminLogin() {
         return;
       }
       resetCsrfCache();
-      localStorage.setItem('demo_admin_logged_in', 'true');
       if (data.token) {
-        localStorage.setItem('admin_token', data.token);
+        setAdminToken(data.token);
       }
       toast.success('Đăng nhập Quản trị viên thành công!');
       navigate('/admin/dashboard', { replace: true });
     } catch (err) {
-      // Fallback cho chế độ offline không kết nối backend
-      if (email.trim().toLowerCase() === 'admin@cook.local' && (password === '123456678' || password === '12345678')) {
-        resetCsrfCache();
-        localStorage.setItem('demo_admin_logged_in', 'true');
-        toast.success('Đăng nhập Quản trị viên thành công (Chế độ xem trước)!');
-        navigate('/admin/dashboard', { replace: true });
-        return;
-      }
-      setError(err instanceof Error ? err.message : 'Email hoặc mật khẩu không chính xác.');
+      setError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ xác thực quản trị.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="w-screen min-h-screen overflow-x-hidden bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-slate-950 dark:to-slate-900">
-      <main 
-        className="min-h-screen flex items-center justify-center px-4 py-10"
-        style={{
-          zoom: 0.9,
-          width: 'calc(100vw / 0.9)',
-          minHeight: 'calc(100vh / 0.9)',
-        }}
-      >
+    <div className="w-full min-h-screen overflow-x-hidden bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-slate-950 dark:to-slate-900">
+      <main className="min-h-screen w-full flex items-center justify-center px-4 py-8 sm:py-10">
         <div className="w-full max-w-4xl bg-white dark:bg-slate-900 rounded-2xl shadow-xl overflow-hidden grid md:grid-cols-[1.1fr_0.9fr] border border-gray-100 dark:border-slate-800">
         {/* Left Panel: Cover Image */}
         <div className="relative hidden md:block">
@@ -122,7 +100,7 @@ export default function AdminLogin() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   type="email"
-                  placeholder="admin@cook.local"
+                  placeholder="admin@example.com"
                   title="Email address"
                   autoComplete="username"
                   required

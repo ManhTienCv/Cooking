@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X } from 'lucide-react';
 import { apiJson } from '../../lib/api';
+import { compressImageFile } from '../../lib/compressImage';
 import type { BlogCategory } from './types';
 
 interface CreatePostModalProps {
@@ -33,17 +34,18 @@ export default function CreatePostModal({
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
+    if (!file) return;
+    setFormError(null);
+    try {
+      const img = await compressImageFile(file);
       setImageName(file.name);
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        const img = evt.target?.result as string;
-        setPreviewImage(img);
-        setFormData((prev) => ({ ...prev, imageUrl: img }));
-      };
-      reader.readAsDataURL(file);
+      setPreviewImage(img);
+      setFormData((prev) => ({ ...prev, imageUrl: img }));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh.');
+      e.target.value = '';
     }
   };
 

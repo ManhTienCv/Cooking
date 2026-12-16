@@ -74,7 +74,7 @@ export async function createPost(userId: number, body: Record<string, unknown>) 
 
   if (!categoryId) throw { status: 422, message: 'Vui lòng chọn danh mục bài viết.' };
 
-  const finalImageUrl = processImageBase64(imageUrlRaw || null);
+  const finalImageUrl = await processImageBase64(imageUrlRaw || null, { folder: 'blogs' });
   const slugBase = slugify(title) || `post-${Date.now()}`;
   const slug = `${slugBase}-${Date.now().toString(36)}`;
 
@@ -114,7 +114,8 @@ export async function updatePost(idRaw: unknown, userId: number, body: Record<st
     categoryId = (await blogRepo.ensureCategoryExists(categoryName)) ?? undefined;
   }
 
-  const finalImageUrl = imageUrlRaw !== undefined ? processImageBase64(imageUrlRaw || null) : undefined;
+  const finalImageUrl =
+    imageUrlRaw !== undefined ? await processImageBase64(imageUrlRaw || null, { folder: 'blogs' }) : undefined;
 
   const updated = await blogRepo.updatePost(id, userId, {
     title,

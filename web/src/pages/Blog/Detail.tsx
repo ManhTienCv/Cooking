@@ -360,7 +360,7 @@ export default function BlogDetail() {
                 )}
                 <div>
                   <p className="font-semibold text-sm text-black dark:text-white">{post.author_name ?? '—'}</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">{post.author_email ?? 'Tác giả'}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Tác giả cộng đồng</p>
                 </div>
               </div>
 

@@ -6,6 +6,15 @@ import { env } from '../env.js';
 
 export type OtpEmailPurpose = 'register' | 'reset' | 'email_change';
 
+function escapeHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let transporter: nodemailer.Transporter | null = null;
 const brevoEndpoint = new URL('https://api.brevo.com/v3/smtp/email');
 
@@ -31,7 +40,7 @@ async function getTransporter(): Promise<nodemailer.Transporter | null> {
         user: env.smtpUser,
         pass: env.smtpPass,
       },
-      tls: { rejectUnauthorized: false, servername: env.smtpHost },
+      tls: { rejectUnauthorized: env.smtpRejectUnauthorized, servername: env.smtpHost },
       connectionTimeout: 6_000,
       greetingTimeout: 6_000,
       socketTimeout: 10_000,
@@ -120,10 +129,12 @@ function copyForPurpose(purpose: OtpEmailPurpose): { title: string; subtitle: st
 
 function buildOtpHtml(code: string, purpose: OtpEmailPurpose, brand: string): string {
   const copy = copyForPurpose(purpose);
+  const safeBrand = escapeHtml(brand);
+  const safeCode = escapeHtml(code.replace(/\s/g, ''));
   const digitBoxes = otpDigits(code)
     .map(
       (ch) =>
-        `<td style="padding:4px 2px;"><div style="font-family:ui-monospace,Consolas,monospace;font-size:26px;font-weight:700;color:#0f172a;background:#fffbeb;border:2px solid #fbbf24;border-radius:12px;min-width:40px;padding:12px 0;text-align:center;line-height:1;box-shadow:0 2px 8px rgba(251,191,36,0.25);">${ch}</div></td>`
+        `<td style="padding:4px 2px;"><div style="font-family:ui-monospace,Consolas,monospace;font-size:26px;font-weight:700;color:#0f172a;background:#fffbeb;border:2px solid #fbbf24;border-radius:12px;min-width:40px;padding:12px 0;text-align:center;line-height:1;box-shadow:0 2px 8px rgba(251,191,36,0.25);">${escapeHtml(ch)}</div></td>`
     )
     .join('');
 
@@ -135,22 +146,22 @@ function buildOtpHtml(code: string, purpose: OtpEmailPurpose, brand: string): st
     <tr><td align="center">
       <table role="presentation" width="100%" style="max-width:520px;background:#ffffff;border-radius:20px;overflow:hidden;box-shadow:0 10px 40px rgba(15,23,42,0.08);border:1px solid #e2e8f0;">
         <tr><td style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 45%,#b45309 100%);padding:28px 24px;text-align:center;">
-          <div style="font-size:13px;font-weight:600;letter-spacing:0.2em;text-transform:uppercase;color:#fbbf24;margin-bottom:8px;">${brand}</div>
-          <h1 style="margin:0;font-family:Georgia,serif;font-size:24px;font-weight:700;color:#ffffff;line-height:1.3;">${copy.title}</h1>
-          <p style="margin:12px 0 0;font-size:14px;color:#cbd5e1;line-height:1.5;">${copy.subtitle}</p>
+          <div style="font-size:13px;font-weight:600;letter-spacing:0.2em;text-transform:uppercase;color:#fbbf24;margin-bottom:8px;">${safeBrand}</div>
+          <h1 style="margin:0;font-family:Georgia,serif;font-size:24px;font-weight:700;color:#ffffff;line-height:1.3;">${escapeHtml(copy.title)}</h1>
+          <p style="margin:12px 0 0;font-size:14px;color:#cbd5e1;line-height:1.5;">${escapeHtml(copy.subtitle)}</p>
         </td></tr>
         <tr><td style="padding:28px 24px 8px;">
           <p style="margin:0 0 16px;font-size:14px;color:#475569;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">Ma OTP cua ban co hieu luc trong <strong style="color:#0f172a;">5 phut</strong>:</p>
           <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin:0 auto;"><tr>${digitBoxes}</tr></table>
-          <p style="margin:20px 0 0;font-size:12px;color:#94a3b8;font-family:system-ui,sans-serif;text-align:center;">Hoac nhap lien: <strong style="color:#334155;letter-spacing:0.15em;font-family:ui-monospace,monospace;">${code.replace(/\s/g, '')}</strong></p>
+          <p style="margin:20px 0 0;font-size:12px;color:#94a3b8;font-family:system-ui,sans-serif;text-align:center;">Hoac nhap lien: <strong style="color:#334155;letter-spacing:0.15em;font-family:ui-monospace,monospace;">${safeCode}</strong></p>
         </td></tr>
         <tr><td style="padding:0 24px 24px;">
           <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:14px 16px;">
-            <p style="margin:0;font-size:12px;color:#9a3412;line-height:1.55;font-family:system-ui,sans-serif;"><strong>An toan:</strong> Khong chia se ma nay. ${brand} khong bao gio hoi OTP qua dien thoai hoac tin nhan.</p>
+            <p style="margin:0;font-size:12px;color:#9a3412;line-height:1.55;font-family:system-ui,sans-serif;"><strong>An toan:</strong> Khong chia se ma nay. ${safeBrand} khong bao gio hoi OTP qua dien thoai hoac tin nhan.</p>
           </div>
         </td></tr>
         <tr><td style="padding:16px 24px 28px;border-top:1px solid #f1f5f9;text-align:center;">
-          <p style="margin:0;font-size:11px;color:#94a3b8;font-family:system-ui,sans-serif;">${brand}</p>
+          <p style="margin:0;font-size:11px;color:#94a3b8;font-family:system-ui,sans-serif;">${safeBrand}</p>
         </td></tr>
       </table>
     </td></tr>
@@ -399,9 +410,11 @@ export async function sendOtpEmail(to: string, code: string, purpose: OtpEmailPu
 
 export async function sendFeedbackEmail(to: string, name: string): Promise<boolean> {
   const brand = env.mailBrand;
+  const safeName = escapeHtml(name);
+  const safeBrand = escapeHtml(brand);
   const subject = `[${brand}] Da nhan phan hoi`;
   const text = `Cam on ${name} da gui phan hoi cho ${brand}.\n\nChung toi da ghi nhan y kien cua ban va se xem xet som nhat.`;
-  const html = `<!DOCTYPE html><html lang="vi"><body><h2>Cam on ban da gui phan hoi!</h2><p>Chao <strong>${name}</strong>,</p><p>Chung toi da nhan duoc phan hoi cua ban.</p><p><strong>${brand}</strong></p></body></html>`;
+  const html = `<!DOCTYPE html><html lang="vi"><body><h2>Cam on ban da gui phan hoi!</h2><p>Chao <strong>${safeName}</strong>,</p><p>Chung toi da nhan duoc phan hoi cua ban.</p><p><strong>${safeBrand}</strong></p></body></html>`;
 
   const sent = await sendBrevoEmail(to, subject, text, html, 'feedback');
   if (sent) return true;
@@ -431,10 +444,12 @@ export async function sendFeedbackEmail(to: string, name: string): Promise<boole
 
 export async function sendSellerStatusEmail(to: string, storeName: string, isVerified: boolean): Promise<boolean> {
   const brand = env.mailBrand;
+  const safeStore = escapeHtml(storeName);
+  const safeBrand = escapeHtml(brand);
   const subject = `[${brand}] Trạng thái xác minh người bán`;
   const statusText = isVerified ? 'đã được duyệt' : 'chưa được duyệt / bị hủy';
   const text = `Cửa hàng "${storeName}" ${statusText}. Vui lòng đăng nhập để xem chi tiết.`;
-  const html = `<!doctype html><html lang="vi"><body><p>Xin chào,</p><p>Cửa hàng <strong>${storeName}</strong> <strong>${statusText}</strong>.</p><p>Truy cập tài khoản của bạn để biết thông tin chi tiết.</p><p><strong>${brand}</strong></p></body></html>`;
+  const html = `<!doctype html><html lang="vi"><body><p>Xin chào,</p><p>Cửa hàng <strong>${safeStore}</strong> <strong>${escapeHtml(statusText)}</strong>.</p><p>Truy cập tài khoản của bạn để biết thông tin chi tiết.</p><p><strong>${safeBrand}</strong></p></body></html>`;
 
   const sent = await sendBrevoEmail(to, subject, text, html, 'seller-status');
   if (sent) return true;

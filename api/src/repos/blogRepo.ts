@@ -20,7 +20,7 @@ function isAllCategory(category: string | null): boolean {
 }
 
 export async function searchPosts(search: string | null, category: string | null, limit: number, offset: number): Promise<DbRow[]> {
-  let sql = `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar, u.email AS author_email
+  let sql = `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar
      FROM blog_posts p
      LEFT JOIN blog_categories c ON p.category_id = c.id
      LEFT JOIN users u ON p.author_id = u.id
@@ -50,7 +50,7 @@ export async function searchPostsWithViewer(
   limit: number,
   offset: number
 ): Promise<DbRow[]> {
-  let sql = `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar, u.email AS author_email
+  let sql = `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar
      FROM blog_posts p
      LEFT JOIN blog_categories c ON p.category_id = c.id
      LEFT JOIN users u ON p.author_id = u.id
@@ -76,7 +76,7 @@ export async function searchPostsWithViewer(
 export async function getPostById(id: number, viewerId: number | null): Promise<DbRow | null> {
   const v = viewerId ?? 0;
   const { rows } = await pool.query(
-    `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar, u.email AS author_email
+    `SELECT p.*, c.name AS category_name, u.full_name AS author_name, u.avatar_url AS author_avatar
      FROM blog_posts p
      LEFT JOIN blog_categories c ON p.category_id = c.id
      LEFT JOIN users u ON p.author_id = u.id

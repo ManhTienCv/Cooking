@@ -1,5 +1,6 @@
 import { useState, useEffect, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { compressImageFile } from '../../../lib/compressImage';
 import {
   X,
   Upload,
@@ -168,7 +169,7 @@ export default function AdminProductModal({
   };
 
   // Cover image upload
-  const handleCoverFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleCoverFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -181,17 +182,17 @@ export default function AdminProductModal({
       e.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateField('image_url', reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file);
+      updateField('image_url', compressed);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xử lý ảnh sản phẩm.');
+      e.target.value = '';
+    }
   };
 
   // Gallery image upload
-  const handleGalleryFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleGalleryFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -199,13 +200,12 @@ export default function AdminProductModal({
       e.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateField('images', [...form.images, reader.result]);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file);
+      updateField('images', [...form.images, compressed]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xử lý ảnh bộ sưu tập.');
+    }
     e.target.value = '';
   };
 

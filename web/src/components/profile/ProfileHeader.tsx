@@ -5,6 +5,7 @@ import { Skeleton } from '../ui/Skeleton';
 import { HeroEnter } from '../motion/ScrollReveal';
 import type { ProfileUser, ProfileStats } from './types';
 import { apiJson } from '../../lib/api';
+import { compressImageFile } from '../../lib/compressImage';
 import { notifyAuthChanged } from '../../lib/authEvents';
 import toast from 'react-hot-toast';
 
@@ -47,31 +48,23 @@ export default function ProfileHeader({
     }
 
     setIsUploading(true);
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const base64String = reader.result as string;
-      try {
-        const response = await apiJson<{ success: boolean; message?: string }>('/api/auth/avatar', {
-          method: 'POST',
-          body: JSON.stringify({ avatar_data: base64String }),
-        });
-        if (response.success) {
-          toast.success('Cập nhật ảnh đại diện thành công!');
-          notifyAuthChanged({ authenticated: true });
-        } else {
-          toast.error(response.message || 'Lỗi cập nhật ảnh đại diện.');
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ.');
-      } finally {
-        setIsUploading(false);
+    try {
+      const base64String = await compressImageFile(file, { maxWidth: 512, maxHeight: 512, maxBytes: 300 * 1024 });
+      const response = await apiJson<{ success: boolean; message?: string }>('/api/auth/avatar', {
+        method: 'POST',
+        body: JSON.stringify({ avatar_data: base64String }),
+      });
+      if (response.success) {
+        toast.success('Cập nhật ảnh đại diện thành công!');
+        notifyAuthChanged({ authenticated: true });
+      } else {
+        toast.error(response.message || 'Lỗi cập nhật ảnh đại diện.');
       }
-    };
-    reader.onerror = () => {
-      toast.error('Không thể đọc file ảnh.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ.');
+    } finally {
       setIsUploading(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   return (

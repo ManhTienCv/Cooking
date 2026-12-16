@@ -7,6 +7,7 @@ import { Toaster } from 'react-hot-toast';
 import Layout from './components/Layout';
 import KitchenCookLayout from './components/shop/KitchenCookLayout';
 import ErrorBoundary from './components/common/ErrorBoundary';
+import ServerStatusBanner from './components/ui/ServerStatusBanner';
 import { CartProvider } from './contexts/CartContext';
 import { scrollWindowToTop } from './lib/scroll';
 import { useTheme } from './hooks/useTheme';
@@ -89,6 +90,7 @@ export default function App() {
     return (
       <ErrorBoundary>
         <Toaster position="top-right" toastOptions={TOAST_OPTIONS} containerStyle={TOASTER_CONTAINER_STYLE} />
+        <ServerStatusBanner />
         <Suspense fallback={<PageFallback />}>
           <Routes location={location}>
             <Route path="/admin/login" element={<AdminLogin />} />
@@ -105,6 +107,7 @@ export default function App() {
               <Route path="market-products" element={<MarketProductsTab />} />
               <Route path="market-orders" element={<MarketOrdersTab />} />
               <Route path="messages" element={<AdminMessagesTab />} />
+              <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
             </Route>
           </Routes>
         </Suspense>
@@ -121,13 +124,14 @@ export default function App() {
       <ErrorBoundary>
         <CartProvider>
           <Toaster position="top-right" toastOptions={TOAST_OPTIONS} containerStyle={TOASTER_CONTAINER_STYLE} />
+          <ServerStatusBanner />
           <KitchenCookLayout>
-          <div className="grid [&>*]:col-start-1 [&>*]:row-start-1 [&>*]:col-end-2 [&>*]:w-full isolate">
+          <div className="grid min-w-0 overflow-x-clip [&>*]:col-start-1 [&>*]:row-start-1 [&>*]:col-end-2 [&>*]:w-full [&>*]:min-w-0 isolate">
             <AnimatePresence mode="sync" initial={false}>
               <motion.div
                 key={location.pathname}
                 role="presentation"
-                className="motion-page-root"
+                className="motion-page-root min-w-0 overflow-x-clip"
                 initial={
                   reduceMotion ? { opacity: 0 } : { opacity: 0, y: 22, scale: 0.992 }
                 }
@@ -184,12 +188,13 @@ export default function App() {
       <CartProvider>
         <Layout>
         <Toaster position="top-right" toastOptions={TOAST_OPTIONS} containerStyle={TOASTER_CONTAINER_STYLE} />
-        <div className="grid [&>*]:col-start-1 [&>*]:row-start-1 [&>*]:col-end-2 [&>*]:w-full isolate">
+        <ServerStatusBanner />
+        <div className="grid min-w-0 overflow-x-clip [&>*]:col-start-1 [&>*]:row-start-1 [&>*]:col-end-2 [&>*]:w-full [&>*]:min-w-0 isolate">
           <AnimatePresence mode="sync" initial={false}>
             <motion.div
               key={location.pathname}
               role="presentation"
-              className="motion-page-root"
+              className="motion-page-root min-w-0 overflow-x-clip"
               initial={
                 reduceMotion ? { opacity: 0 } : { opacity: 0, y: 22, scale: 0.992 }
               }
@@ -229,11 +234,9 @@ export default function App() {
                   <Route path="/health" element={<Health />} />
                   <Route path="/health/detail/:id" element={<HealthDetail />} />
                   <Route path="/profile" element={<Profile />} />
-                  <Route path="/seller" element={<Navigate to="/admin" replace />} />
-                  <Route path="/seller/*" element={<Navigate to="/admin" replace />} />
-                  <Route path="/wallet" element={<Navigate to="/shop" replace />} />
                   <Route path="/messages" element={<Messages />} />
                   <Route path="/creator/:id" element={<PublicProfile />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </Suspense>
             </motion.div>

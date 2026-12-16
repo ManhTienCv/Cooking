@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
+import { compressImageFile } from '../../lib/compressImage';
 import {
   ClipboardList,
   Search,
@@ -240,18 +241,19 @@ export default function Orders() {
     setReviewModalOpen(true);
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       toast.error('Ảnh không được vượt quá 5MB');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setReviewImage(reader.result as string);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file, { maxWidth: 1000, maxHeight: 1000, maxBytes: 350 * 1024 });
+      setReviewImage(compressed);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh.');
+    }
   };
 
   const handleSubmitReview = async (e: React.FormEvent) => {

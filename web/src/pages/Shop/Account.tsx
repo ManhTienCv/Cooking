@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
+import { compressImageFile } from '../../lib/compressImage';
 import {
   User,
   MapPin,
@@ -225,7 +226,7 @@ export default function AccountPage() {
   }, [orders]);
 
   // --- 1. Personal Information Handlers ---
-  const handleAvatarSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -242,13 +243,13 @@ export default function AccountPage() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64 = reader.result as string;
+    try {
+      const base64 = await compressImageFile(file, { maxWidth: 512, maxHeight: 512, maxBytes: 300 * 1024 });
       setAvatarPreview(base64);
       setAvatarFile(base64);
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xử lý ảnh đại diện.');
+    }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {

@@ -187,13 +187,13 @@ export default function FloatingChatWidget() {
   return (
     <>
       {/* Floating Action Button */}
-      <div className="fixed bottom-6 right-6 z-50 flex items-center">
+      <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-50 flex items-center">
         <motion.button
           type="button"
           whileHover={{ scale: 1.08 }}
           whileTap={{ scale: 0.92 }}
           onClick={handleToggle}
-          className="relative w-14 h-14 rounded-full bg-gradient-to-tr from-[#E8590C] to-[#FA5252] text-white shadow-xl shadow-orange-500/30 flex items-center justify-center cursor-pointer focus:outline-none ring-4 ring-white dark:ring-slate-800 transition-shadow"
+          className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-[#E8590C] to-[#FA5252] text-white shadow-xl shadow-orange-500/30 flex items-center justify-center cursor-pointer focus:outline-none ring-4 ring-white dark:ring-slate-800 transition-shadow"
           aria-label="Hỗ trợ trực tuyến"
         >
           {isOpen ? (
@@ -219,7 +219,7 @@ export default function FloatingChatWidget() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 30, scale: 0.95 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="fixed bottom-24 right-6 z-50 w-[92vw] sm:w-[380px] h-[520px] max-h-[82vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-slate-800 flex flex-col overflow-hidden font-vietnam"
+            className="fixed bottom-20 sm:bottom-24 right-4 sm:right-5 z-50 w-[92vw] sm:w-[380px] h-[520px] max-h-[80vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-slate-800 flex flex-col overflow-hidden font-vietnam"
           >
             {/* Header */}
             <div className="bg-gradient-to-r from-[#E8590C] to-[#FA5252] text-white p-4 flex items-center justify-between shrink-0 shadow-sm">

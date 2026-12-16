@@ -1,15 +1,13 @@
 import { Router } from 'express';
 import * as healthRepo from '../repos/healthRepo.js';
 import { MealPlanHandler } from '../services/mealPlanHandler.js';
-import { generateContent } from '../services/aiService.js';
+import { generateContentWithMeta, type AiProviderName } from '../services/aiService.js';
 import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/requireAuth.js';
-import { ensureCsrfToken, requireCsrf } from '../middleware/csrf.js';
+import { requireCsrf } from '../middleware/csrf.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 
 export const healthRouter = Router();
-
-healthRouter.use(ensureCsrfToken);
 
 function normalizePositiveNumber(value: unknown): number | null {
   const n = Number(value);
@@ -86,13 +84,16 @@ healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(a
   ].join('\n');
 
   let aiResult: Record<string, unknown> | null = null;
+  let aiProvider: AiProviderName | null = null;
   try {
-    const parsed = await generateContent(prompt, true);
-    if (parsed && !Array.isArray(parsed)) {
-      aiResult = parsed as Record<string, unknown>;
+    const generated = await generateContentWithMeta(prompt, true);
+    if (generated?.data && !Array.isArray(generated.data)) {
+      aiResult = generated.data as Record<string, unknown>;
+      aiProvider = generated.provider;
     }
   } catch {
     aiResult = null;
+    aiProvider = null;
   }
 
   const aiTarget = normalizePositiveNumber(aiResult?.target_calories);
@@ -106,7 +107,7 @@ healthRouter.post('/ai/calorie-target', requireAuth, requireCsrf, asyncHandler(a
       carbs_g: Number(aiResult?.carbs_g ?? 0) || 0,
       fat_g: Number(aiResult?.fat_g ?? 0) || 0,
       notes: String(aiResult?.notes ?? 'Gợi ý kcal được tính từ chỉ số cơ thể và mục tiêu.'),
-      source: aiTarget ? 'gemini' : 'fallback',
+      source: aiTarget && aiProvider ? aiProvider : 'fallback',
     },
   });
 }));
@@ -134,7 +135,22 @@ healthRouter.get('/plans/:id', requireAuth, asyncHandler(async (req, res) => {
 
 healthRouter.post('/plans', requireAuth, requireCsrf, asyncHandler(async (req, res) => {
   const userId = req.session.userId!;
-  const body = req.body ?? {} as Record<string, unknown>;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const startDateRaw = String(body.start_date ?? '').trim();
+  const endDateRaw = String(body.end_date ?? '').trim();
+
+  const dateIsoPattern = /^\d{4}-\d{2}-\d{2}$/;
+  if (!dateIsoPattern.test(startDateRaw) || !dateIsoPattern.test(endDateRaw)) {
+    res.status(422).json({ success: false, message: 'Ngày bắt đầu và ngày kết thúc phải có định dạng YYYY-MM-DD hợp lệ.' });
+    return;
+  }
+  const startMs = Date.parse(`${startDateRaw}T00:00:00Z`);
+  const endMs = Date.parse(`${endDateRaw}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    res.status(422).json({ success: false, message: 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.' });
+    return;
+  }
+
   const id = await healthRepo.createPlan(pool, userId, body);
   if (!id) {
     res.status(400).json({ success: false, message: 'Không thể tạo kế hoạch.' });
@@ -144,16 +160,13 @@ healthRouter.post('/plans', requireAuth, requireCsrf, asyncHandler(async (req, r
   // Auto-generate meals with AI if target_calories is set
   const targetCalories = Number(body.target_calories ?? 0);
   let aiMessage = '';
-  if (targetCalories >= 1000) {
-    const startDate = String(body.start_date ?? '');
-    const endDate = String(body.end_date ?? '');
+  if (Number.isFinite(targetCalories) && targetCalories >= 1000) {
     const dietType = String(body.diet_type ?? 'Cân bằng');
-    const dayCount = Math.max(1, Math.min(14,
-      Math.ceil((new Date(endDate).getTime() - new Date(startDate).getTime()) / (24 * 60 * 60 * 1000)) + 1
-    ));
+    const rawDays = Math.floor((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1;
+    const dayCount = Math.max(1, Math.min(14, rawDays));
 
     const handler = new MealPlanHandler(pool, userId, id);
-    const result = await handler.autoGenerateMeals(startDate, dayCount, targetCalories, dietType);
+    const result = await handler.autoGenerateMeals(startDateRaw, dayCount, targetCalories, dietType);
     aiMessage = result.message;
   }
 

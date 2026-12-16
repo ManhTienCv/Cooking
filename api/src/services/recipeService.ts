@@ -1,6 +1,43 @@
+import { createHash } from 'node:crypto';
 import * as recipeRepo from '../repos/recipeRepo.js';
 import { processImageBase64 } from '../lib/processImage.js';
 import type { RecipeWithAuthor } from '../types/recipe.js';
+
+/** Bounded in-memory TTL cache chống spam lượt xem từ khách vãng lai (không ghi vào req.session) */
+const MAX_GUEST_VIEW_KEYS = 5_000;
+const GUEST_VIEW_TTL_MS = 25 * 60 * 1000; // 25 phút
+const guestViewCache = new Map<string, number>();
+
+function isDuplicateGuestView(recipeId: number, ip: string, userAgent: string): boolean {
+  const now = Date.now();
+  const fp = createHash('sha256')
+    .update(`${ip || 'unknown'}|${userAgent || 'unknown'}`)
+    .digest('hex')
+    .slice(0, 24);
+  const key = `${recipeId}:${fp}`;
+
+  const existingExp = guestViewCache.get(key);
+  if (existingExp !== undefined) {
+    if (existingExp > now) {
+      return true;
+    }
+    guestViewCache.delete(key);
+  }
+
+  if (guestViewCache.size >= MAX_GUEST_VIEW_KEYS) {
+    for (const [k, exp] of guestViewCache) {
+      if (exp <= now) guestViewCache.delete(k);
+    }
+    while (guestViewCache.size >= MAX_GUEST_VIEW_KEYS) {
+      const oldest = guestViewCache.keys().next().value;
+      if (oldest === undefined) break;
+      guestViewCache.delete(oldest);
+    }
+  }
+
+  guestViewCache.set(key, now + GUEST_VIEW_TTL_MS);
+  return false;
+}
 
 // Lấy danh sách các công thức nấu ăn nổi bật có lượt xem hoặc đánh giá cao nhất
 export async function getFeaturedRecipes(limitRaw: unknown) {
@@ -73,7 +110,7 @@ export async function createRecipe(userId: number, body: Record<string, unknown>
     throw { status: 422, message: 'Dữ liệu công thức chưa hợp lệ.' };
   }
 
-  const finalImageUrl = processImageBase64(imageUrl || null);
+  const finalImageUrl = await processImageBase64(imageUrl || null, { folder: 'recipes' });
 
   const id = await recipeRepo.createRecipe({
     title,
@@ -134,10 +171,21 @@ export async function getRecipeDetail(idRaw: unknown, viewerId: number | null): 
 }
 
 // Tăng số lượt xem của công thức nấu ăn lên 1 đơn vị khi có người dùng truy cập vào xem chi tiết
-export async function incrementRecipeViews(idRaw: unknown, userId: number | null) {
+export async function incrementRecipeViews(
+  idRaw: unknown,
+  userId: number | null,
+  guestMeta?: { ip?: string; userAgent?: string }
+) {
   const id = Number(idRaw);
   if (!id) {
     throw { status: 400, message: 'Mã không hợp lệ' };
+  }
+  if (!userId) {
+    const ip = String(guestMeta?.ip ?? '');
+    const ua = String(guestMeta?.userAgent ?? '');
+    if (isDuplicateGuestView(id, ip, ua)) {
+      return { incremented: false };
+    }
   }
   const incremented = await recipeRepo.incrementViews(id, userId);
   return { incremented };
@@ -164,7 +212,7 @@ export async function updateRecipe(idRaw: unknown, userId: number, body: Record<
 
   let imageUrl: string | null | undefined = undefined;
   if (body?.image_url) {
-    imageUrl = processImageBase64(String(body.image_url).trim());
+    imageUrl = await processImageBase64(String(body.image_url).trim(), { folder: 'recipes' });
   }
 
   const ok = await recipeRepo.updateRecipe(id, userId, {

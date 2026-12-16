@@ -93,8 +93,6 @@ export interface Order {
   is_fast_food_only?: boolean;
   delivery_type?: string;
   ref_recipe_id?: number | null;
-  commission_amount?: number;
-  commission_paid?: boolean;
   order_code?: string;
   tracking_code?: string;
   shipping_partner?: string;

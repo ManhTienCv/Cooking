@@ -4,11 +4,19 @@ import { env } from '../env.js';
 // Parse NUMERIC/DECIMAL as float instead of string
 types.setTypeParser(1700, (val: string) => parseFloat(val));
 
+const commonPoolOptions = {
+  ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
+  max: 10,
+  connectionTimeoutMillis: 10_000,
+  idleTimeoutMillis: 30_000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10_000,
+};
+
 export const pool = env.db.connectionString
   ? new Pool({
       connectionString: env.db.connectionString,
-      ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
-      max: 10,
+      ...commonPoolOptions,
     })
   : new Pool({
       host: env.db.host,
@@ -16,6 +24,10 @@ export const pool = env.db.connectionString
       user: env.db.user,
       password: env.db.password,
       database: env.db.database,
-      ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
-      max: 10,
+      ...commonPoolOptions,
     });
+
+// Prevent unhandled 'error' event crash when cloud PostgreSQL (Neon/Render) closes idle connections
+pool.on('error', (err) => {
+  console.error('[db:pool] Unexpected idle PostgreSQL client error:', err instanceof Error ? err.message : err);
+});

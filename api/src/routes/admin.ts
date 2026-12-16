@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { requireCsrf } from '../middleware/csrf.js';
 import { adminLoginRateLimit } from '../middleware/rateLimits.js';
-import { requireAdmin } from '../middleware/requireAdmin.js';
+import { extractAdminBearerToken, requireAdmin } from '../middleware/requireAdmin.js';
 import { adminRepo } from '../repos/adminRepo.js';
+import { processImageBase64, processImageList } from '../lib/processImage.js';
 import * as adminService from '../services/adminService.js';
 import * as marketplaceRepo from '../repos/marketplaceRepo.js';
 import * as marketplaceService from '../services/marketplaceService.js';
@@ -13,18 +14,16 @@ import * as ghnService from '../services/ghnService.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { emitToUsers } from '../lib/messageStream.js';
 
-import { createAdminToken, verifyAdminToken } from '../lib/adminToken.js';
+import { createAdminToken, revokeAdminToken, verifyAdminTokenStrict } from '../lib/adminToken.js';
 
 export const adminRouter = Router();
 
 adminRouter.get('/me', asyncHandler(async (req, res) => {
   let adminId = req.session.adminId;
   if (!adminId) {
-    const authHeader = req.headers['authorization'] || req.headers['x-admin-token'];
-    const raw = typeof authHeader === 'string' ? authHeader : Array.isArray(authHeader) ? authHeader[0] : '';
-    const token = raw.replace(/^Bearer\s+/i, '').trim();
+    const token = extractAdminBearerToken(req);
     if (token) {
-      adminId = verifyAdminToken(token) ?? undefined;
+      adminId = (await verifyAdminTokenStrict(token)) ?? undefined;
     }
   }
   if (!adminId) {
@@ -39,8 +38,8 @@ adminRouter.get('/me', asyncHandler(async (req, res) => {
 }));
 
 adminRouter.post('/login', adminLoginRateLimit, requireCsrf, asyncHandler(async (req, res) => {
-  const { adminId, admin } = await adminService.login(req);
-  const token = createAdminToken(adminId);
+  const { adminId, passwordHash, admin } = await adminService.login(req);
+  const token = createAdminToken(adminId, passwordHash);
 
   const oldCsrfToken = req.session.csrfToken;
   req.session.regenerate((regenErr) => {
@@ -57,6 +56,10 @@ adminRouter.post('/login', adminLoginRateLimit, requireCsrf, asyncHandler(async 
 }));
 
 adminRouter.post('/logout', requireCsrf, (req, res) => {
+  const token = extractAdminBearerToken(req);
+  if (token) {
+    revokeAdminToken(token);
+  }
   delete req.session.adminId;
   res.json({ success: true });
 });
@@ -205,11 +208,13 @@ adminRouter.get('/marketplace/products', requireAdmin, asyncHandler(async (req, 
 
 // POST /api/admin/marketplace/products — admin create new product
 adminRouter.post('/marketplace/products', requireAdmin, requireCsrf, asyncHandler(async (req, res) => {
-  const { name, category_id, price, sale_price, stock, unit, image_url, images, specs, description, product_type, is_featured, is_available } = req.body;
+  const { name, category_id, price, sale_price, stock, unit, image_url, images, specs, description, is_featured, is_available } = req.body;
   if (!name || !price || !category_id) {
     res.status(400).json({ success: false, message: 'Vui lòng điền đầy đủ tên, danh mục và giá sản phẩm.' });
     return;
   }
+  const processedImageUrl = await processImageBase64(image_url || null, { folder: 'products' });
+  const processedImages = await processImageList(images, { folder: 'products', maxItems: 8 });
   const product = await adminRepo.createAdminProduct({
     name: String(name).trim(),
     category_id: Number(category_id),
@@ -217,8 +222,8 @@ adminRouter.post('/marketplace/products', requireAdmin, requireCsrf, asyncHandle
     sale_price: sale_price ? Number(sale_price) : null,
     stock: Number(stock) || 0,
     unit: unit ? String(unit).trim() : 'cái',
-    image_url: image_url || null,
-    images: Array.isArray(images) ? images : [],
+    image_url: processedImageUrl,
+    images: processedImages,
     specs: specs || {},
     description: description || null,
     product_type: 'equipment',
@@ -231,7 +236,17 @@ adminRouter.post('/marketplace/products', requireAdmin, requireCsrf, asyncHandle
 // PUT /api/admin/marketplace/products/:id — admin update product
 adminRouter.put('/marketplace/products/:id', requireAdmin, requireCsrf, asyncHandler(async (req, res) => {
   const productId = Number(req.params.id);
-  const ok = await adminRepo.updateAdminProduct(productId, req.body);
+  const updateBody: Record<string, unknown> = { ...req.body };
+  if (updateBody.image_url !== undefined) {
+    updateBody.image_url = await processImageBase64(
+      updateBody.image_url ? String(updateBody.image_url) : null,
+      { folder: 'products' }
+    );
+  }
+  if (updateBody.images !== undefined) {
+    updateBody.images = await processImageList(updateBody.images, { folder: 'products', maxItems: 8 });
+  }
+  const ok = await adminRepo.updateAdminProduct(productId, updateBody);
   if (!ok) {
     res.status(404).json({ success: false, message: 'Cập nhật thất bại hoặc không tìm thấy sản phẩm.' });
     return;
@@ -301,8 +316,17 @@ adminRouter.post('/marketplace/orders/:id/ghn-create', requireAdmin, requireCsrf
   }
 
   const { rows: itemRows } = await pool.query('SELECT * FROM order_items WHERE order_id = $1', [orderId]);
-  const toDistrictId = order.to_district_id || req.body.to_district_id || 1442;
-  const toWardCode = order.to_ward_code || req.body.to_ward_code || '20101';
+  const rawDistrictId = order.to_district_id ?? req.body?.to_district_id;
+  const toDistrictId = Number(rawDistrictId);
+  const toWardCode = String(order.to_ward_code ?? req.body?.to_ward_code ?? '').trim();
+
+  if (!Number.isInteger(toDistrictId) || toDistrictId <= 0 || !toWardCode) {
+    throw httpError(
+      400,
+      'Đơn hàng chưa có mã Quận/Huyện hoặc Phường/Xã GHN hợp lệ. Vui lòng kiểm tra và bổ sung địa chỉ giao hàng trước khi tạo vận đơn.'
+    );
+  }
+
   const isPaidOnline = order.payment_status === 'paid' || order.payment_method !== 'cod';
 
   const ghnResult = await ghnService.createShippingOrder({
@@ -310,8 +334,8 @@ adminRouter.post('/marketplace/orders/:id/ghn-create', requireAdmin, requireCsrf
     toName: order.shipping_name,
     toPhone: order.shipping_phone,
     toAddress: order.shipping_address,
-    toDistrictId: Number(toDistrictId),
-    toWardCode: String(toWardCode),
+    toDistrictId,
+    toWardCode,
     codAmount: order.payment_method === 'cod' ? Number(order.total_amount) : 0,
     isPaidOnline,
     paymentMethod: order.payment_method,
@@ -398,7 +422,7 @@ adminRouter.post('/chat/conversations/:id/messages', requireAdmin, requireCsrf, 
   res.json({ success: true, message });
 }));
 
-adminRouter.post('/chat/conversations/:id/read', requireAdmin, asyncHandler(async (req, res) => {
+adminRouter.post('/chat/conversations/:id/read', requireAdmin, requireCsrf, asyncHandler(async (req, res) => {
   const conversationId = Number(req.params.id);
   if (!conversationId) throw httpError(400, 'ID cuộc trò chuyện không hợp lệ.');
   const conversation = await messagesRepo.getConversationById(conversationId);

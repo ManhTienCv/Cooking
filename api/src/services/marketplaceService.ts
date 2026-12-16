@@ -1,6 +1,8 @@
 import * as marketplaceRepo from '../repos/marketplaceRepo.js';
 import * as aiService from './aiService.js';
-import { processImageBase64 } from '../lib/processImage.js';
+import * as ghnService from './ghnService.js';
+import * as momoService from './momoService.js';
+import { processImageList } from '../lib/processImage.js';
 import type { CreateOrderInput } from '../types/marketplace.js';
 import { pool } from '../db/pool.js';
 
@@ -185,16 +187,37 @@ export async function createOrder(userId: number, body: Record<string, unknown>)
     };
   });
 
-  const deliveryType = String(body?.delivery_type ?? 'standard').trim();
-  // Bảo mật: Nếu giao hỏa tốc, server tự áp mức phí (đơn >= 300k miễn phí, < 300k đồng giá 35k) để chống client can thiệp
-  const shippingFee = deliveryType === 'instant_1h'
-    ? (totalAmount >= 300000 ? 0 : 35000)
-    : Math.max(0, Number(body?.shipping_fee) || 0);
+  const rawDeliveryType = String(body?.delivery_type ?? 'standard').trim().toLowerCase();
+  const deliveryType = ['standard', 'instant_1h', 'express'].includes(rawDeliveryType)
+    ? rawDeliveryType
+    : 'standard';
 
   const toDistrictId = body?.to_district_id ? Number(body.to_district_id) : undefined;
-  const toWardCode = body?.to_ward_code ? String(body.to_ward_code) : undefined;
+  const toWardCode = body?.to_ward_code ? String(body.to_ward_code).trim() || undefined : undefined;
+  const totalWeightGrams = Math.max(
+    500,
+    items.reduce((sum, it) => sum + Math.max(1, it.quantity) * 500, 0)
+  );
+
+  // Bảo mật: Tuyệt đối KHÔNG tin tưởng shipping_fee do client gửi lên — server luôn tự tính lại phí vận chuyển
+  const feeResult = await ghnService.calculateShippingFeeWithFallback({
+    deliveryType,
+    orderSubtotal: totalAmount,
+    toDistrictId: Number.isFinite(toDistrictId) && (toDistrictId ?? 0) > 0 ? toDistrictId : undefined,
+    toWardCode,
+    weight: totalWeightGrams,
+    insuranceValue: totalAmount,
+  });
+  const shippingFee = Math.max(0, Math.round(feeResult.total));
   const refRecipeId = body?.ref_recipe_id ? Number(body.ref_recipe_id) : null;
   const finalTotal = totalAmount + shippingFee;
+
+  if (paymentMethod === 'momo' && finalTotal > momoService.MOMO_MAX_AMOUNT) {
+    throw {
+      status: 400,
+      message: 'Đơn hàng vượt hạn mức thanh toán MoMo (tối đa 50.000.000đ). Vui lòng chọn Chuyển khoản ngân hàng (VietQR) hoặc COD.',
+    };
+  }
 
   const orderId = await marketplaceRepo.createOrder(
     userId,
@@ -260,173 +283,53 @@ export async function getOrderDetail(userId: number, idRaw: unknown) {
   return { order };
 }
 
+const ALLOWED_ADMIN_ORDER_TRANSITIONS: Record<string, readonly string[]> = {
+  pending: ['confirmed', 'cancelled'],
+  confirmed: ['preparing', 'shipping', 'cancelled'],
+  preparing: ['shipping', 'cancelled'],
+  shipping: ['delivered'],
+  delivering: ['delivered'],
+  delivered: ['completed'],
+  refund_pending: [],
+  completed: [],
+  cancelled: [],
+};
+
 export async function buyerCompleteOrder(userId: number, idRaw: unknown) {
   const id = Number(idRaw);
   if (!id) throw { status: 400, message: 'Invalid order ID' };
 
-  const order = await marketplaceRepo.getOrderById(id);
-  if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
-  if (order.buyer_id !== userId) {
-    throw { status: 403, message: 'Chỉ người mua mới có quyền xác nhận.' };
-  }
-  if (order.status !== 'delivered') {
-    throw { status: 400, message: 'Chỉ có thể xác nhận hoàn thành khi đơn hàng đã được giao.' };
-  }
+  const client = await pool.connect();
 
-  await marketplaceRepo.updateOrderStatus(id, 'completed');
-
-  // ── Settlement: chia doanh thu cho từng seller trong đơn hàng ──
   try {
-    await settleOrderRevenue(id, order);
+    await client.query('BEGIN');
+    const orderRes = await client.query<{ id: number; buyer_id: number; status: string }>(
+      'SELECT id, buyer_id, status FROM orders WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const lockedOrder = orderRes.rows[0];
+    if (!lockedOrder) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
+    if (lockedOrder.buyer_id !== userId) {
+      throw { status: 403, message: 'Chỉ người mua mới có quyền xác nhận.' };
+    }
+    if (lockedOrder.status !== 'delivered') {
+      throw { status: 400, message: 'Chỉ có thể xác nhận hoàn thành khi đơn hàng đã được giao.' };
+    }
+
+    await client.query(
+      `UPDATE orders SET status = 'completed', updated_at = NOW() WHERE id = $1 AND status = 'delivered'`,
+      [id]
+    );
+
+    await client.query('COMMIT');
   } catch (err) {
-    // Log nhưng không rollback trạng thái đơn — settlement có thể retry
-    console.error('[settlement] Failed for order #' + id, err instanceof Error ? err.message : err);
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 
   return { message: 'Đã xác nhận hoàn thành đơn hàng.' };
-}
-
-/**
- * Tự động chia tiền khi đơn hàng hoàn tất.
- * - Gom subtotal theo từng seller_id
- * - Trừ hoa hồng (commission_rate từ seller_profiles, mặc định 10%)
- * - Cộng phần còn lại vào ví của seller
- * - Ghi 2 dòng wallet_transactions: 1 deposit + 1 fee
- */
-async function settleOrderRevenue(
-  orderId: number,
-  order: { items: Array<{ seller_id: number; subtotal: number }> }
-) {
-  // Gom doanh thu theo seller
-  const sellerTotals = new Map<number, number>();
-  for (const item of (order.items || [])) {
-    sellerTotals.set(item.seller_id, (sellerTotals.get(item.seller_id) ?? 0) + Number(item.subtotal));
-  }
-
-  for (const [sellerId, grossAmount] of sellerTotals) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // 1. Lấy commission rate của seller (mặc định 10%)
-      const spRes = await client.query(
-        'SELECT commission_rate FROM seller_profiles WHERE user_id = $1',
-        [sellerId]
-      );
-      const commissionRate = spRes.rows[0]?.commission_rate ?? 10;
-      const feeAmount = Math.round(grossAmount * commissionRate) / 100;
-      const netAmount = grossAmount - feeAmount;
-
-      if (netAmount <= 0) {
-        await client.query('COMMIT');
-        continue;
-      }
-
-      // 2. Upsert wallet (tạo nếu chưa có)
-      await client.query(
-        'INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
-        [sellerId]
-      );
-
-      // 3. Cộng balance cho seller
-      const walletRes = await client.query(
-        'UPDATE wallets SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP WHERE user_id = $2 RETURNING id',
-        [netAmount, sellerId]
-      );
-      const walletId = walletRes.rows[0]?.id;
-      if (!walletId) {
-        await client.query('ROLLBACK');
-        continue;
-      }
-
-      // 4. Ghi log deposit (tiền seller nhận)
-      await client.query(
-        `INSERT INTO wallet_transactions (wallet_id, amount, type, status, reference_id, description)
-         VALUES ($1, $2, 'deposit', 'completed', $3, $4)`,
-        [walletId, netAmount, 'order-' + orderId, 'Doanh thu đơn hàng #' + orderId]
-      );
-
-      // 5. Ghi log fee (hoa hồng nền tảng)
-      if (feeAmount > 0) {
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, amount, type, status, reference_id, description)
-           VALUES ($1, $2, 'fee', 'completed', $3, $4)`,
-          [walletId, feeAmount, 'fee-order-' + orderId, 'Hoa hồng nền tảng ' + commissionRate + '% đơn #' + orderId]
-        );
-      }
-
-      await client.query('COMMIT');
-      console.info('[settlement] Order #' + orderId + ' → seller ' + sellerId + ': net=' + netAmount + ', fee=' + feeAmount);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  }
-
-  // ── Affiliate: Thưởng hoa hồng 5% cho tác giả bài viết nếu đơn hàng mua từ công thức ──
-  try {
-    const orderAffiliate = await pool.query(
-      `SELECT o.ref_recipe_id, o.commission_paid, o.buyer_id, r.author_id, r.title AS recipe_title
-       FROM orders o
-       JOIN recipes r ON r.id = o.ref_recipe_id
-       WHERE o.id = $1 AND o.ref_recipe_id IS NOT NULL AND o.commission_paid = false`,
-      [orderId]
-    );
-
-    if (orderAffiliate.rows.length > 0) {
-      const { author_id, buyer_id, recipe_title } = orderAffiliate.rows[0];
-      if (author_id && Number(author_id) !== Number(buyer_id)) {
-        let totalProductAmount = 0;
-        for (const item of (order.items || [])) {
-          totalProductAmount += Number(item.subtotal);
-        }
-        const affiliateCommission = Math.round(totalProductAmount * 0.05);
-
-        if (affiliateCommission > 0) {
-          const affClient = await pool.connect();
-          try {
-            await affClient.query('BEGIN');
-            await affClient.query(
-              'INSERT INTO wallets (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
-              [author_id]
-            );
-            const wRes = await affClient.query(
-              'UPDATE wallets SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP WHERE user_id = $2 RETURNING id',
-              [affiliateCommission, author_id]
-            );
-            const authorWalletId = wRes.rows[0]?.id;
-            if (authorWalletId) {
-              await affClient.query(
-                `INSERT INTO wallet_transactions (wallet_id, amount, type, status, reference_id, description)
-                 VALUES ($1, $2, 'deposit', 'completed', $3, $4)`,
-                [
-                  authorWalletId,
-                  affiliateCommission,
-                  'affiliate-order-' + orderId,
-                  `Hoa hồng tác giả công thức "${recipe_title}" (đơn #${orderId})`,
-                ]
-              );
-              await affClient.query(
-                'UPDATE orders SET commission_amount = $1, commission_paid = true WHERE id = $2',
-                [affiliateCommission, orderId]
-              );
-            }
-            await affClient.query('COMMIT');
-            console.info(`[affiliate] Order #${orderId} credited ${affiliateCommission}đ to author ${author_id}`);
-          } catch (affErr) {
-            await affClient.query('ROLLBACK');
-            console.error('[affiliate] Error crediting author commission:', affErr);
-          } finally {
-            affClient.release();
-          }
-        }
-      }
-    }
-  } catch (affGeneralErr) {
-    console.error('[affiliate] General error settling affiliate:', affGeneralErr);
-  }
 }
 
 export async function getOrderReviews(userId: number, idRaw: unknown) {
@@ -444,7 +347,7 @@ export async function getOrderReviews(userId: number, idRaw: unknown) {
 }
 
 export async function updateOrderStatus(
-  userId: number,
+  _userId: number,
   idRaw: unknown,
   body: Record<string, unknown>,
   isAdmin: boolean
@@ -452,49 +355,87 @@ export async function updateOrderStatus(
   const id = Number(idRaw);
   if (!id) throw { status: 400, message: 'Invalid order ID' };
 
-  const validStatuses = ['confirmed', 'preparing', 'shipping', 'delivered', 'completed', 'cancelled', 'refund_pending'];
+  const validStatuses = ['confirmed', 'preparing', 'shipping', 'delivered', 'completed', 'cancelled'];
   const status = String(body?.status ?? '').trim();
   if (!validStatuses.includes(status)) throw { status: 422, message: 'Trạng thái không hợp lệ.' };
 
-  const order = await marketplaceRepo.getOrderById(id);
-  if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
-
-  // Quyền: admin
   if (!isAdmin) {
     throw { status: 403, message: 'Chỉ quản trị viên mới có quyền cập nhật đơn hàng.' };
   }
 
-  // 1. Kiểm tra delay khoảng 2 phút trước khi xác nhận đơn
-  if (status === 'confirmed') {
-    const timeDiffMs = Date.now() - new Date(order.created_at).getTime();
-    if (timeDiffMs < 2 * 60 * 1000) {
-      const remainingSecs = Math.ceil((2 * 60 * 1000 - timeDiffMs) / 1000);
-      throw { status: 400, message: `Đơn hàng vừa đặt. Vui lòng đợi thêm ${remainingSecs} giây để xác nhận.` };
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const orderRes = await client.query<{ id: number; status: string; created_at: Date }>(
+      'SELECT id, status, created_at FROM orders WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const order = orderRes.rows[0];
+    if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
+
+    if (order.status === status) {
+      await client.query('COMMIT');
+      return { success: true };
     }
-  }
 
-  // 1b. Không cho phép chuẩn bị đơn hàng khi chưa xác nhận
-  if (status === 'preparing' && order.status === 'pending') {
-    throw { status: 400, message: 'Đơn hàng đang chờ được xác nhận tự động. Vui lòng quay lại sau khi đơn được xác nhận.' };
-  }
-
-  // 2. Kiểm tra điều kiện hủy đơn hàng
-  if (status === 'cancelled') {
-    if (['shipping', 'delivered', 'completed'].includes(order.status)) {
+    if (order.status === 'cancelled') {
+      throw { status: 400, message: 'Đơn hàng đã bị hủy, không thể thay đổi trạng thái.' };
+    }
+    if (order.status === 'refund_pending') {
+      throw { status: 400, message: 'Đơn hàng đang chờ hoàn tiền. Vui lòng sử dụng thao tác Xác nhận hoàn tiền.' };
+    }
+    if (status === 'preparing' && order.status === 'pending') {
+      throw { status: 400, message: 'Đơn hàng đang chờ được xác nhận tự động. Vui lòng quay lại sau khi đơn được xác nhận.' };
+    }
+    if (status === 'cancelled' && ['shipping', 'delivering', 'delivered', 'completed'].includes(order.status)) {
       throw { status: 400, message: 'Đơn hàng không được phép hủy sau khi đã vận chuyển.' };
     }
+
+    const allowedNext = ALLOWED_ADMIN_ORDER_TRANSITIONS[order.status] ?? [];
+    if (!allowedNext.includes(status)) {
+      throw {
+        status: 400,
+        message: `Không thể chuyển trạng thái đơn hàng từ "${order.status}" sang "${status}".`,
+      };
+    }
+
+    if (status === 'confirmed') {
+      const timeDiffMs = Date.now() - new Date(order.created_at).getTime();
+      if (timeDiffMs < 2 * 60 * 1000) {
+        const remainingSecs = Math.ceil((2 * 60 * 1000 - timeDiffMs) / 1000);
+        throw { status: 400, message: `Đơn hàng vừa đặt. Vui lòng đợi thêm ${remainingSecs} giây để xác nhận.` };
+      }
+    }
+
+    const reason = status === 'cancelled' ? String(body?.reason ?? '').trim() || null : undefined;
+    const upd =
+      reason !== undefined
+        ? await client.query(
+            `UPDATE orders SET status = $1, cancel_reason = $2, updated_at = NOW() WHERE id = $3 AND status = $4`,
+            [status, reason, id, order.status]
+          )
+        : await client.query(
+            `UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3`,
+            [status, id, order.status]
+          );
+
+    if ((upd.rowCount ?? 0) === 0) {
+      throw { status: 409, message: 'Trạng thái đơn hàng vừa được thay đổi bởi thao tác khác. Vui lòng tải lại.' };
+    }
+
+    // Tự động hoàn kho trong CÙNG transaction khi chuyển sang cancelled (chống double-restock)
+    if (status === 'cancelled') {
+      await marketplaceRepo.restockOrderItems(id, client);
+    }
+
+    await client.query('COMMIT');
+    return { success: true };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
-
-  const reason = status === 'cancelled' ? String(body?.reason ?? '').trim() || null : undefined;
-  const ok = await marketplaceRepo.updateOrderStatus(id, status, reason ?? undefined);
-  if (!ok) throw { status: 400, message: 'Không thể cập nhật trạng thái.' };
-
-  // ── Tự động hoàn kho khi hủy đơn ──
-  if (status === 'cancelled') {
-    await marketplaceRepo.restockOrderItems(id);
-  }
-
-  return { success: true };
 }
 
 /* ================================================================
@@ -533,11 +474,7 @@ export async function createReview(userId: number, body: Record<string, unknown>
     throw { status: 403, message: 'Sản phẩm không thuộc đơn hàng này.' };
   }
 
-  const rawImages = Array.isArray(body?.images) ? body.images : [];
-  const images = rawImages
-    .map((img: unknown) => String(img ?? '').trim())
-    .filter((url: string) => url.length > 0 && (url.startsWith('http') || url.startsWith('data:image/')))
-    .slice(0, 5);
+  const images = await processImageList(body?.images, { folder: 'reviews', maxItems: 5 });
 
   const rawVideo = body?.video_url ? String(body.video_url).trim() : '';
   const videoUrl = /^https?:\/\//i.test(rawVideo) ? rawVideo : null;
@@ -691,50 +628,88 @@ export async function buyerCancelOrder(userId: number, idRaw: unknown, body: Rec
   const id = Number(idRaw);
   if (!id) throw { status: 400, message: 'Mã đơn hàng không hợp lệ' };
 
-  const order = await marketplaceRepo.getOrderById(id);
-  if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
-
-  if (order.buyer_id !== userId) {
-    throw { status: 403, message: 'Chỉ người mua mới có quyền hủy đơn hàng này.' };
-  }
-
-  if (order.status === 'cancelled') {
-    throw { status: 400, message: 'Đơn hàng đã được hủy trước đó.' };
-  }
-  if (order.status === 'refund_pending') {
-    throw { status: 400, message: 'Đơn hàng đang chờ quản trị viên xử lý hoàn tiền.' };
-  }
-  if (order.status === 'completed') {
-    throw { status: 400, message: 'Không thể hủy đơn hàng đã hoàn thành.' };
-  }
-
-  // Khóa hủy khi đơn hàng đang giao hoặc đã giao
-  if (['shipping', 'delivering', 'delivered', 'completed'].includes(order.status)) {
-    throw { status: 400, message: 'Đơn hàng đang hoặc đã được vận chuyển, không thể hủy.' };
-  }
-
   const reason = String(body?.reason ?? '').trim() || 'Người mua yêu cầu hủy';
+  const client = await pool.connect();
 
-  // Nếu đơn hàng ĐÃ THANH TOÁN THỰC TẾ (payment_status = 'paid' hoặc is_paid = true)
-  const isPaid = order.payment_status === 'paid' || order.is_paid === true;
-  if (isPaid) {
-    const ok = await marketplaceRepo.requestOrderRefund(id, reason);
-    if (!ok) throw { status: 400, message: 'Không thể gửi yêu cầu hoàn tiền.' };
+  try {
+    await client.query('BEGIN');
+    const orderRes = await client.query<{
+      id: number;
+      buyer_id: number;
+      status: string;
+      payment_status: string | null;
+    }>(
+      'SELECT id, buyer_id, status, payment_status FROM orders WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const order = orderRes.rows[0];
+    if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
+
+    if (order.buyer_id !== userId) {
+      throw { status: 403, message: 'Chỉ người mua mới có quyền hủy đơn hàng này.' };
+    }
+    if (order.status === 'cancelled') {
+      throw { status: 400, message: 'Đơn hàng đã được hủy trước đó.' };
+    }
+    if (order.status === 'refund_pending') {
+      throw { status: 400, message: 'Đơn hàng đang chờ quản trị viên xử lý hoàn tiền.' };
+    }
+    if (order.status === 'completed') {
+      throw { status: 400, message: 'Không thể hủy đơn hàng đã hoàn thành.' };
+    }
+    if (!['pending', 'confirmed', 'preparing'].includes(order.status)) {
+      throw { status: 400, message: 'Đơn hàng đang hoặc đã được vận chuyển, không thể hủy.' };
+    }
+
+    const isPaid = order.payment_status === 'paid';
+    if (isPaid) {
+      const upd = await client.query(
+        `UPDATE orders
+         SET status = 'refund_pending',
+             refund_reason = $2,
+             cancel_reason = $2,
+             updated_at = NOW()
+         WHERE id = $1 AND status IN ('pending', 'confirmed', 'preparing')`,
+        [id, reason]
+      );
+      if ((upd.rowCount ?? 0) === 0) {
+        throw { status: 400, message: 'Không thể gửi yêu cầu hoàn tiền.' };
+      }
+      await client.query('COMMIT');
+      return {
+        success: true,
+        refund_pending: true,
+        message: 'Đơn hàng đã thanh toán. Đã chuyển sang trạng thái Chờ hoàn tiền, KitchenCook sẽ đối soát và hoàn tiền cho bạn.',
+      };
+    }
+
+    // Đơn chưa thanh toán: Hủy và hoàn kho atomic trong CÙNG transaction (chống double-restock)
+    const upd = await client.query(
+      `UPDATE orders
+       SET status = 'cancelled',
+           cancel_reason = $2,
+           updated_at = NOW()
+       WHERE id = $1 AND status IN ('pending', 'confirmed', 'preparing')`,
+      [id, reason]
+    );
+    if ((upd.rowCount ?? 0) === 0) {
+      throw { status: 400, message: 'Không thể hủy đơn hàng.' };
+    }
+
+    await marketplaceRepo.restockOrderItems(id, client);
+    await client.query('COMMIT');
+
     return {
       success: true,
-      refund_pending: true,
-      message: 'Đơn hàng đã thanh toán. Đã chuyển sang trạng thái Chờ hoàn tiền, KitchenCook sẽ đối soát và hoàn tiền cho bạn.'
+      refund_pending: false,
+      message: 'Đã hủy đơn hàng thành công và hoàn trả số lượng vào kho.',
     };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
-
-  // Đơn chưa thanh toán (COD hoặc MoMo chưa thanh toán): Hủy ngay lập tức và tự động hoàn kho
-  const ok = await marketplaceRepo.updateOrderStatus(id, 'cancelled', reason);
-  if (!ok) throw { status: 400, message: 'Không thể hủy đơn hàng.' };
-
-  // Tự động hoàn kho sản phẩm cho đơn hàng bị hủy
-  await marketplaceRepo.restockOrderItems(id);
-
-  return { success: true, refund_pending: false, message: 'Đã hủy đơn hàng thành công và hoàn trả số lượng vào kho.' };
 }
 
 export async function adminConfirmRefund(
@@ -743,16 +718,47 @@ export async function adminConfirmRefund(
 ) {
   const id = Number(idRaw);
   if (!id) throw { status: 400, message: 'Mã đơn hàng không hợp lệ' };
-  const order = await marketplaceRepo.getOrderById(id);
-  if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
-  if (order.status !== 'refund_pending') {
-    throw { status: 400, message: 'Đơn hàng không ở trạng thái chờ hoàn tiền.' };
-  }
+
   const transCode = payload?.transactionCode ? String(payload.transactionCode).trim().slice(0, 100) : null;
   const refundNote = payload?.note ? String(payload.note).trim().slice(0, 500) : null;
-  const ok = await marketplaceRepo.confirmOrderRefund(id, transCode, refundNote);
-  if (!ok) throw { status: 400, message: 'Xác nhận hoàn tiền thất bại.' };
-  return { success: true, message: 'Đã duyệt hoàn tiền thành công và hoàn kho sản phẩm.' };
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const orderRes = await client.query<{ id: number; status: string }>(
+      'SELECT id, status FROM orders WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const order = orderRes.rows[0];
+    if (!order) throw { status: 404, message: 'Đơn hàng không tồn tại.' };
+    if (order.status !== 'refund_pending') {
+      throw { status: 400, message: 'Đơn hàng không ở trạng thái chờ hoàn tiền.' };
+    }
+
+    const upd = await client.query(
+      `UPDATE orders
+       SET status = 'cancelled',
+           payment_status = 'refunded',
+           refund_transaction_code = COALESCE($2, refund_transaction_code),
+           refund_note = COALESCE($3, refund_note),
+           refunded_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'refund_pending'`,
+      [id, transCode, refundNote]
+    );
+    if ((upd.rowCount ?? 0) === 0) {
+      throw { status: 400, message: 'Xác nhận hoàn tiền thất bại.' };
+    }
+
+    await marketplaceRepo.restockOrderItems(id, client);
+    await client.query('COMMIT');
+    return { success: true, message: 'Đã duyệt hoàn tiền thành công và hoàn kho sản phẩm.' };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getPendingOrdersCount(userId: number) {

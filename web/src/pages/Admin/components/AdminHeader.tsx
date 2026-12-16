@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Moon, Sun, Calendar } from 'lucide-react';
+import { Moon, Sun, Calendar, Menu } from 'lucide-react';
 import { useTheme } from '../../../hooks/useTheme';
 import NotificationBell from '../../../components/ui/NotificationBell';
 
-export default function AdminHeader() {
+interface AdminHeaderProps {
+  onOpenMobileMenu?: () => void;
+}
+
+export default function AdminHeader({ onOpenMobileMenu }: AdminHeaderProps) {
   const [time, setTime] = useState('');
   const { isDark, toggleTheme } = useTheme();
 
@@ -22,18 +26,24 @@ export default function AdminHeader() {
   }, []);
 
   return (
-    <header className="flex justify-end items-center mb-8">
-      <div className="hidden">
-        <h1 className="text-2xl font-bold text-slate-800 dark:text-white flex items-center gap-2">
-          Xin chào, Admin
-        </h1>
-        <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Chúc bạn một ngày làm việc hiệu quả!</p>
-      </div>
-      <div className="flex items-center gap-4">
+    <header className="flex justify-between md:justify-end items-center gap-3 mb-6 md:mb-8">
+      {onOpenMobileMenu && (
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          className="md:hidden w-10 h-10 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+          aria-label="Mở menu quản trị"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+      )}
+      <div className="flex items-center gap-2.5 sm:gap-4 ml-auto">
         {/* Dark Mode Toggle */}
         <button
+          type="button"
           onClick={toggleTheme}
-          className="w-10 h-10 bg-white dark:bg-slate-800 rounded-full border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700 transition"
+          aria-label="Đổi giao diện sáng/tối"
+          className="w-10 h-10 bg-white dark:bg-slate-800 rounded-full border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700 transition shrink-0"
         >
           {isDark ? (
             <Sun className="w-5 h-5 text-yellow-500" />
@@ -42,9 +52,9 @@ export default function AdminHeader() {
           )}
         </button>
 
-        <div className="bg-white dark:bg-slate-800 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-center gap-3">
-          <Calendar className="w-4 h-4 text-slate-400" />
-          <span className="text-sm font-semibold text-slate-700 dark:text-slate-200 font-mono">
+        <div className="hidden sm:flex bg-white dark:bg-slate-800 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm items-center gap-2.5">
+          <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+          <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 font-mono whitespace-nowrap">
             {time}
           </span>
         </div>

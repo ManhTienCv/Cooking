@@ -2,12 +2,10 @@ import { Router } from 'express';
 import * as blogRepo from '../repos/blogRepo.js';
 import * as blogService from '../services/blogService.js';
 import { requireAuth } from '../middleware/requireAuth.js';
-import { ensureCsrfToken, requireCsrf } from '../middleware/csrf.js';
+import { requireCsrf } from '../middleware/csrf.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 
 export const blogRouter = Router();
-
-blogRouter.use(ensureCsrfToken);
 
 blogRouter.get('/categories', asyncHandler(async (_req, res) => {
   const categories = await blogRepo.getCategories();

@@ -19,6 +19,13 @@ html {
     scroll-behavior: auto;
 }
 
+/* Giảm -10% tỷ lệ giao diện cho phân hệ Admin trên Desktop (>= 768px), giữ nguyên Mobile dễ thao tác */
+@media (min-width: 768px) {
+    html.admin-compact {
+        font-size: 14.4px;
+    }
+}
+
 body {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

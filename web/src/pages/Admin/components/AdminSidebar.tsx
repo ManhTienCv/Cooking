@@ -272,7 +272,7 @@ export default function AdminSidebar({
       {/* Desktop Sidebar */}
       <motion.aside
         initial={false}
-        animate={{ width: isCollapsed ? 72 : 272 }}
+        animate={{ width: isCollapsed ? '4.5rem' : '17rem' }}
         transition={{
           duration: 0.28,
           ease: [0.16, 1, 0.3, 1],

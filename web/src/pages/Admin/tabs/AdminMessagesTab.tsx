@@ -217,7 +217,7 @@ export default function AdminMessagesTab() {
       </div>
 
       {/* Main 2-Column Console */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-xs overflow-hidden grid grid-cols-1 lg:grid-cols-[340px_1fr] h-[720px]">
+      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-xs overflow-hidden grid grid-cols-1 lg:grid-cols-[20rem_1fr] h-[min(42rem,calc(100vh-13rem))] min-h-[30rem]">
         {/* Left Column: Conversation List */}
         <div className="border-r border-slate-200 dark:border-slate-700/80 flex flex-col h-full bg-slate-50/40 dark:bg-slate-800/40">
           {/* Search Box */}

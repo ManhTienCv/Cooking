@@ -85,6 +85,14 @@ export default function App() {
     syncPageMeta(location.pathname);
   }, [location.pathname]);
 
+  /* Quản lý tập trung tỷ lệ -10% cho toàn bộ /admin/* (kể cả /admin/login) trên Desktop */
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle('admin-compact', isAdminRoute);
+    return () => {
+      document.documentElement.classList.remove('admin-compact');
+    };
+  }, [isAdminRoute]);
+
   // 1. Không gian Quản Trị Hệ Thống (Admin Portal)
   if (isAdminRoute) {
     return (
